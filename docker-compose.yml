@@ -185,6 +185,33 @@ services:
     # (Single-worker mode is still available: python -m worker.worker)
     command: python -m worker.worker_pool
 
+  # --------------------------------------------------------------------------
+  # FRONTEND: the Relay dashboard (Phase 3). nginx serves the built React
+  # app AND reverse-proxies /jobs, /admin, /ws to the api container — the
+  # browser talks to ONE origin (localhost:3000), so CORS never comes up.
+  # Note: no bind mounts here — this is a production-style build. For
+  # frontend development use `npm run dev` in frontend/ instead (the Vite
+  # dev server proxies to localhost:8000 with hot reload).
+  # --------------------------------------------------------------------------
+  frontend:
+    build:
+      # Context is frontend/ itself (unlike api/worker which build from the
+      # repo root) — the frontend needs nothing outside its own folder.
+      context: ./frontend
+      dockerfile: Dockerfile
+
+    container_name: jobqueue_frontend
+
+    ports:
+      # Dashboard at http://localhost:3000 (nginx listens on 80 inside).
+      - "3000:80"
+
+    depends_on:
+      # Plain dependency (not service_healthy): nginx can start before the
+      # api is ready — a too-early page load just retries; the WebSocket
+      # hook's backoff handles the rest.
+      - api
+
 # Named volumes declared at the top level, referenced by service definitions
 # above. Docker manages the actual storage location on the host.
 volumes:

@@ -1,0 +1,35 @@
+{
+  // tsconfig.json — TypeScript compiler rules for all code inside src/.
+  // (tsconfig supports comments even though plain JSON doesn't —
+  //  package.json can NOT have comments, which is why it has none.)
+  "compilerOptions": {
+    // Compile for modern browsers — Vite handles any further transforms.
+    "target": "ES2020",
+    "useDefineForClassFields": true,
+    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "skipLibCheck": true,
+
+    // "bundler" mode: Vite (not tsc) does the actual bundling; tsc only
+    // type-checks. noEmit below means tsc never writes .js files itself.
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true,
+
+    // Every <div> etc. compiles via React's automatic JSX runtime —
+    // no need to `import React` at the top of every component file.
+    "jsx": "react-jsx",
+
+    // STRICT MODE — the whole reason we chose TypeScript. Catches the
+    // exact bug family we hit in the backend (str vs "message",
+    // json.dump vs loads) at COMPILE time instead of runtime.
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true
+  },
+  "include": ["src"],
+  "references": [{ "path": "./tsconfig.node.json" }]
+}
