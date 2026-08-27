@@ -46,9 +46,9 @@ async def list_dlq_jobs(
     rows=await pool.fetch(
         """
         SELECT id, original_job_id, job_type, original_payload,
-               error_log, created_at
+               error_log, failed_at
         FROM dead_letter_queue
-        ORDER BY created_at DESC
+        ORDER BY failed_at DESC
         LIMIT $1 OFFSET $2
         """,
         limit,
@@ -64,7 +64,7 @@ async def list_dlq_jobs(
                 "type": row["job_type"],
                 "payload": json.loads(row["original_payload"]),
                 "error_log": row["error_log"],
-                "failed_at": row["created_at"].isoformat(),
+                "failed_at": row["failed_at"].isoformat(),
             }
             for row in rows
         ],
