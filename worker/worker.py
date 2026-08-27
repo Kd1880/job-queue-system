@@ -81,7 +81,8 @@ async def process_job(job_data: dict, pool, redis_client) -> None:
 
 
     except Exception as exc:
-        
+        error_message = str(exc)
+
         retry_count = job_data.get("retry_count", 0)
 
      
@@ -126,11 +127,15 @@ async def process_job(job_data: dict, pool, redis_client) -> None:
             job_data["retry_count"] = retry_count + 1
             job_data["error_history"] = error_history
 
-        
-            await requeue_job(redis_client, job_data)
-
-      
+            # Postgres before Redis (same write-order rule as recover_stuck_jobs
+            # and the API's original insert): if this were reversed, another
+            # worker could pop the requeued job and call claim_job() while the
+            # row still shows the previous attempt's 'running' status, get
+            # skipped, and the job would be lost from the queue forever while
+            # Postgres eventually flips to 'pending' with nothing left to run it.
             await update_job_retry(pool, job_id, retry_count + 1, error_message)
+
+            await requeue_job(redis_client, job_data)
 
             # Dashboard ko batao: attempt fail hua, retry hone wali hai
      
