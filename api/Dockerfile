@@ -50,6 +50,14 @@ COPY migrations/ ./migrations
 # broke on Railway: no bind mount there, just this image as built.
 COPY design/ ./design
 
+# worker/job_handlers/{csv,image}_handler.py fall back to these bundled
+# samples when a submitted job's file_path doesn't exist on this
+# container's filesystem (e.g. a local dev/Windows path). The api service
+# never reads these files itself, but is COPY'd them too for consistency
+# with the rest of this Dockerfile's layout — see worker/Dockerfile for
+# the copy that actually matters at runtime.
+COPY samples/ ./samples
+
 # Directories the process-level job handlers/API write output files into.
 # Created here so they exist even before the docker-compose bind mounts
 # overlay them (the bind mount volumes in docker-compose.yml provide the

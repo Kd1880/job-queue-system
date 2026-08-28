@@ -27,6 +27,14 @@ COPY worker/ ./worker
 # locally, or the container has nothing to read.
 COPY migrations/ ./migrations
 
+# worker/job_handlers/csv_handler.py and image_handler.py fall back to
+# samples/sample.csv / samples/sample.png when a submitted job's file_path
+# doesn't exist on this container's filesystem — e.g. a stale local dev or
+# Windows path that made sense on the machine that submitted the job but
+# not here. Without this COPY, a bundled sample the handlers try to fall
+# back to wouldn't exist either, and the fallback itself would raise.
+COPY samples/ ./samples
+
 # Output directories written by the CSV/image handlers. See comment in
 # api/Dockerfile — persisted via docker-compose bind mounts in practice.
 RUN mkdir -p uploads processed resized

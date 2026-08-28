@@ -1,0 +1,21 @@
+id,name,email,signup_date,plan,amount,status
+1,Aarav Sharma,aarav.sharma@example.com,2026-01-12,Premium,999,active
+2,Priya Menon,priya.menon@example.com,2026-01-15,Basic,299,active
+3,Rahul Verma,rahul.verma@example.com,2026-02-03,Premium,999,active
+4,Sneha Iyer,sneha.iyer@example.com,2026-02-10,Pro,1499,cancelled
+5,Vikram Nair,vikram.nair@example.com,2026-02-22,Basic,299,active
+6,Ananya Reddy,ananya.reddy@example.com,2026-03-01,Premium,999,past_due
+7,Karan Kapoor,karan.kapoor@example.com,2026-03-05,Pro,1499,active
+8,Isha Gupta,isha.gupta@example.com,2026-03-18,Basic,299,cancelled
+9,Rohan Desai,rohan.desai@example.com,2026-04-02,Premium,999,active
+10,Meera Joshi,meera.joshi@example.com,2026-04-11,Pro,1499,active
+11,Aditya Rao,aditya.rao@example.com,2026-04-20,Basic,299,past_due
+12,Kavya Pillai,kavya.pillai@example.com,2026-05-06,Premium,999,active
+13,Arjun Malhotra,arjun.malhotra@example.com,2026-05-14,Pro,1499,active
+14,Diya Bhat,diya.bhat@example.com,2026-05-27,Basic,299,active
+15,Nikhil Chopra,nikhil.chopra@example.com,2026-06-08,Premium,999,cancelled
+16,Riya Saxena,riya.saxena@example.com,2026-06-19,Pro,1499,active
+17,Sameer Khan,sameer.khan@example.com,2026-07-01,Basic,299,active
+18,Tanvi Shah,tanvi.shah@example.com,2026-07-13,Premium,999,past_due
+19,Yash Agarwal,yash.agarwal@example.com,2026-07-25,Pro,1499,active
+20,Pooja Mishra,pooja.mishra@example.com,2026-08-04,Basic,299,active

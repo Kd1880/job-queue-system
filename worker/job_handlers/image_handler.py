@@ -35,10 +35,40 @@ KEY CONCEPTS (Phase 2):
 """
 
 import os
+import re
 from datetime import datetime
 
 from PIL import Image, UnidentifiedImageError
 from PIL.ExifTags import Base as ExifBase
+
+# Bundled demo data (samples/sample.png at the repo root, copied into both
+# Docker images at /app/samples — see api/Dockerfile and worker/Dockerfile).
+# Relative, not "/app/samples/...", so this also resolves correctly when
+# the worker runs straight from the repo root without Docker.
+SAMPLE_IMAGE_PATH = "samples/sample.png"
+
+
+def _looks_like_recoverable_path(path: str, sample_basename: str) -> bool:
+    """
+    True if `path` looks like it's really our OWN bundled sample, just
+    referenced from somewhere this container doesn't have — a stale local
+    dev path, or a Windows path from whatever machine originally submitted
+    the job. False for a genuinely unknown/bad filename.
+
+    Same rationale as worker/job_handlers/csv_handler.py's copy of this
+    function: recovering from literally ANY missing path would also
+    swallow a deliberately bad path (e.g. "missing.png") used to demo the
+    retry -> DLQ flow. Only recognizable "our sample, wrong location"
+    paths recover; an arbitrary bad path keeps failing normally.
+    """
+    basename = os.path.basename(path.replace("\\", "/"))
+    if basename.lower() == sample_basename.lower():
+        return True
+    # Windows-style path: a drive letter ("C:\..." / "C:/...") or any
+    # backslash — neither occurs in a normal Linux container path.
+    if re.match(r"^[A-Za-z]:[\\/]", path) or "\\" in path:
+        return True
+    return False
 
 
 def handle_resize_image(payload: dict) -> dict:
@@ -52,7 +82,8 @@ def handle_resize_image(payload: dict) -> dict:
                execution time.
 
     FLOW:
-      1. Verify the source image exists.
+      1. If the source image doesn't exist, either recover via the bundled
+         sample (see _looks_like_recoverable_path) or raise a clear error.
       2. Open it with Pillow and record its original dimensions.
       3. For each requested (width, height):
            - Make a fresh copy of the original (thumbnail() mutates
@@ -71,15 +102,28 @@ def handle_resize_image(payload: dict) -> dict:
       {
         "original_size": [width, height],
         "output_files": [{"size": [w, h], "path": str}, ...],
+        "used_sample_fallback": bool,
       }
     """
     image_path = payload["image_path"]
     sizes = payload["sizes"]
+    used_sample_fallback = False
 
-    # Step 1: Fail fast with a clear message rather than letting Pillow
-    # raise its own lower-level error for a missing file.
+    # Step 1: missing file — either recover via the bundled sample or fail
+    # with a clear message. See _looks_like_recoverable_path's docstring
+    # for why an arbitrary bad path (e.g. "missing.png") must NOT recover.
     if not os.path.exists(image_path):
-        raise FileNotFoundError(f"Image file not found: {image_path}")
+        recoverable = _looks_like_recoverable_path(image_path, os.path.basename(SAMPLE_IMAGE_PATH))
+        if recoverable and os.path.exists(SAMPLE_IMAGE_PATH):
+            print(f"[image_handler] '{image_path}' not found on this container — falling back to bundled sample: {SAMPLE_IMAGE_PATH}")
+            image_path = SAMPLE_IMAGE_PATH
+            used_sample_fallback = True
+        elif recoverable:
+            raise FileNotFoundError(
+                f"Image file not found: {image_path}, and the bundled sample fallback ({SAMPLE_IMAGE_PATH}) is also missing"
+            )
+        else:
+            raise FileNotFoundError(f"Image file not found: {image_path}")
 
     # Step 2: Open the source image once. Image.open() is lazy (doesn't
     # decode pixel data until needed), so this is cheap even before we
@@ -122,6 +166,7 @@ def handle_resize_image(payload: dict) -> dict:
     return {
         "original_size": original_size,
         "output_files": output_files,
+        "used_sample_fallback": used_sample_fallback,
     }
 
 
