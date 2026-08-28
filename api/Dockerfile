@@ -42,6 +42,14 @@ COPY api/ ./api
 # just bind-mounted locally, or the container has nothing to read.
 COPY migrations/ ./migrations
 
+# GET /dashboard (api/main.py) serves this file via FileResponse at
+# DASHBOARD_PATH, which resolves to /app/design/relay-dashboard.html given
+# WORKDIR /app above — must land there exactly. Locally, docker-compose's
+# ./design bind mount papers over a missing COPY here (the host directory
+# gets overlaid into the container at runtime), which is why this only
+# broke on Railway: no bind mount there, just this image as built.
+COPY design/ ./design
+
 # Directories the process-level job handlers/API write output files into.
 # Created here so they exist even before the docker-compose bind mounts
 # overlay them (the bind mount volumes in docker-compose.yml provide the
