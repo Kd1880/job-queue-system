@@ -177,45 +177,13 @@ and `worker` containers via docker-compose's `env_file`:
 
 ## Frontend — Relay dashboard
 
-A React 18 + TypeScript + Vite dashboard lives in `frontend/`. It's a
-single-origin app: the browser only ever talks to its own origin
-(`/jobs`, `/admin/*`, `/ws/*`), which is reverse-proxied to the `api`
-container — by the Vite dev server in local development
-(`frontend/vite.config.ts`) and by nginx in the production Docker image
-(`frontend/nginx.conf`). This is why there's no CORS configuration
-anywhere in the FastAPI app.
+A single-file HTML/CSS/JS dashboard lives at `design/relay-dashboard.html`.
+FastAPI serves it directly (`GET /dashboard` in `api/main.py`), so it's
+same-origin with the API by construction — no separate build, no dev
+server, no CORS configuration anywhere in the app.
 
-**With the full stack running** (`docker-compose up`, see Quickstart
-above), the dashboard is already being served at
-**http://localhost:3000** — no separate step needed.
-
-**For frontend-only development** (hot reload against the dockerized
-backend):
-
-```bash
-cd frontend
-npm install
-npm run dev      # http://localhost:3000, proxies /jobs, /admin, /ws to :8000
-```
-
-Requires the backend (`docker-compose up postgres redis api worker`) to
-already be running on `:8000`.
-
-**Type-check + production build:**
-
-```bash
-cd frontend
-npm run build     # tsc --strict, then vite build -> frontend/dist
-```
-
-Pages: **Dashboard** (live stats, throughput chart, status donut, recent
-jobs), **Jobs** (filterable/paginated table with a detail drawer),
-**Submit** (a form per job type), and **Dead Letter Queue** (triage,
-retry, discard). There's no login — every request is scoped by a
-free-text `user_id`, switchable from the top bar and persisted to
-`localStorage` (defaults to `user-123`). Live status updates arrive over
-a WebSocket at `/ws/{user_id}`; REST polling is the fallback if that
-connection drops.
+**With the stack running** (`docker-compose up`, see Quickstart above),
+open **http://localhost:8000/dashboard** — no separate step needed.
 
 ## Phase 1 scope
 
@@ -223,7 +191,7 @@ Intentionally out of scope for this phase (see later phases):
 - Multiple concurrent workers (Phase 2)
 - Rate limiting (Phase 2)
 - WebSocket live status updates (Phase 3)
-- React frontend (Phase 3)
+- Dashboard UI (Phase 3)
 
 Phase 1's goal is a correct, observable, single-worker pipeline: submit →
 queue → execute → persist, with retries and a dead letter queue for

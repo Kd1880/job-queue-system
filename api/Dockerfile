@@ -36,6 +36,12 @@ RUN pip install --no-cache-dir -r requirements.txt
 # dependency installation step is still cached.
 COPY api/ ./api
 
+# api/database.py::run_migrations reads this file at startup (needed since
+# a managed Postgres like Railway's plugin never runs docker-compose's
+# separate init-script bind mount) — must be baked into the image, not
+# just bind-mounted locally, or the container has nothing to read.
+COPY migrations/ ./migrations
+
 # Directories the process-level job handlers/API write output files into.
 # Created here so they exist even before the docker-compose bind mounts
 # overlay them (the bind mount volumes in docker-compose.yml provide the
