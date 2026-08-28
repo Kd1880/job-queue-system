@@ -2,15 +2,27 @@
 import json
 import os
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Optional
 
 import asyncpg
 import redis.asyncio as redis
 
+# migrations/001_init.sql — the worker's build context doesn't include
+# api/, so it can't import api/database.py's copy; this is the worker's
+# own resolution of the same file.
+MIGRATIONS_PATH = Path(__file__).resolve().parent.parent / "migrations" / "001_init.sql"
+
 
 DATABASE_URL = os.environ.get(
     "DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/jobqueue"
 )
+# Railway (and some other providers) can hand out "postgres://" URLs;
+# normalize to "postgresql://" for consistency with api/database.py, even
+# though asyncpg itself already accepts either scheme.
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379")
 
 QUEUE_KEY = "jobs:queue"
@@ -29,8 +41,30 @@ async def create_db_pool() -> asyncpg.Pool:
 
 
 def create_redis_client() -> redis.Redis:
-   
+
     return redis.from_url(REDIS_URL, decode_responses=True)
+
+
+async def run_migrations(pool: asyncpg.Pool) -> None:
+    """
+    Apply migrations/001_init.sql — same purpose as api/database.py's copy
+    (see its docstring): a managed Postgres like Railway's plugin never
+    runs docker-compose's init-script bind mount, so nothing else creates
+    the tables. Run here too because the worker service can start before
+    or after the web service on Railway, and the worker touches the
+    `jobs` table immediately (recover_stuck_jobs, below) on its own boot.
+
+    The migration's CREATE TABLE/INDEX IF NOT EXISTS makes this idempotent
+    in the normal case; DuplicateTableError/DuplicateObjectError is only
+    possible in the narrow window where both services run this at the
+    exact same instant on a brand-new database, and is safe to ignore —
+    it just means the other service's copy of this same statement won.
+    """
+    sql = MIGRATIONS_PATH.read_text()
+    try:
+        await pool.execute(sql)
+    except (asyncpg.exceptions.DuplicateTableError, asyncpg.exceptions.DuplicateObjectError):
+        pass
 
 
 def log_event(event: str, job_id: str, extra: str = "") -> None:

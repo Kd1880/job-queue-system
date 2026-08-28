@@ -26,7 +26,7 @@ CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 -- The single table tracking every job ever submitted, across its entire
 -- lifecycle: pending -> running -> completed | failed.
 -- ============================================================================
-CREATE TABLE jobs (
+CREATE TABLE IF NOT EXISTS jobs (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 
     -- Who submitted the job. Not a foreign key to a users table because
@@ -75,25 +75,25 @@ CREATE TABLE jobs (
 -- BY status" on every call, and the worker's idempotency check filters by
 -- status too. Without this index, both would require a full table scan
 -- (O(n)) once the jobs table grows past a few thousand rows.
-CREATE INDEX idx_jobs_status ON jobs(status);
+CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
 
 -- Index on user_id: GET /jobs?user_id=... is the most common read query
 -- from the API (every "list my jobs" call). Without this index, Postgres
 -- would scan every row in the table to find one user's jobs.
-CREATE INDEX idx_jobs_user_id ON jobs(user_id);
+CREATE INDEX IF NOT EXISTS idx_jobs_user_id ON jobs(user_id);
 
 -- Index on created_at, descending: job listings are always returned
 -- "newest first" (see GET /jobs ORDER BY created_at DESC). A descending
 -- index lets Postgres satisfy that ORDER BY directly from the index without
 -- an extra sort step.
-CREATE INDEX idx_jobs_created_at ON jobs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_jobs_created_at ON jobs(created_at DESC);
 
 -- Composite index on (user_id, status): GET /jobs?user_id=X&status=Y is a
 -- very common combined filter. A composite index here lets Postgres
 -- satisfy both predicates from a single index lookup instead of
 -- intersecting two separate index scans (idx_jobs_user_id +
 -- idx_jobs_status), which is significantly faster at scale.
-CREATE INDEX idx_jobs_user_status ON jobs(user_id, status);
+CREATE INDEX IF NOT EXISTS idx_jobs_user_status ON jobs(user_id, status);
 
 -- ============================================================================
 -- TABLE: dead_letter_queue
@@ -102,7 +102,7 @@ CREATE INDEX idx_jobs_user_status ON jobs(user_id, status);
 -- re-submit permanently-broken jobs — a standard pattern in distributed
 -- queue systems (equivalent to AWS SQS's DLQ concept).
 -- ============================================================================
-CREATE TABLE dead_letter_queue (
+CREATE TABLE IF NOT EXISTS dead_letter_queue (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 
     -- References the id of the row in `jobs` that ultimately failed.

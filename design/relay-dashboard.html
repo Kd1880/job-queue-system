@@ -1,0 +1,2204 @@
+<title>Relay</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,500;12..96,600;12..96,700;12..96,800&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+
+<style>
+  /* ============================================================
+     RELAY — job-queue dashboard, playful neo-brutalist / Memphis
+     This is a deliberate, single fixed visual identity (a specific
+     branded product surface, cream + near-black + pastel blocks) —
+     not a light/dark pair. Every color below is painted explicitly
+     so the page holds its identity on any host ground.
+     ============================================================ */
+
+  :root{
+    --cream:        #F4F0E8;
+    --ink:           #141414;
+    --ink-soft:      #4A4A46;
+    --ink-faint:     #8A867C;
+
+    --sidebar:       #141414;
+    --sidebar-text:  #9A9A9A;
+    --sidebar-text-active: #F4F0E8;
+
+    /* Pastels softened ~10% off full saturation so body text sits more
+       comfortably on them — still colorful, just not neon. */
+    --yellow:        #EDD050;
+    --pink:          #F5CAD9;
+    --olive:         #BECE46;
+    --olive-dark:    #8B9635;
+    --periwinkle:    #CBD3EE;
+    --lavender:      #E4DCF5;
+
+    --surface:       #FBF9F3;
+    --surface-line:  var(--ink);
+
+    --status-running:   #3B82F6;
+    --status-completed: #4F7942;
+    --status-pending:   #C98A2B;
+    --status-failed:    #D9634F;
+
+    --r-card: 24px;
+    --r-pill: 999px;
+    --r-chip: 14px;
+
+    --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+    --font-body: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+    --font-mono: "Space Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+
+    --ease: cubic-bezier(.2,.7,.3,1);
+  }
+
+  *,*::before,*::after{ box-sizing:border-box; }
+  html,body{ height:100%; }
+  body{
+    margin:0;
+    background:var(--cream);
+    color:var(--ink);
+    font-family:var(--font-body);
+    -webkit-font-smoothing:antialiased;
+    text-rendering:optimizeLegibility;
+  }
+  h1,h2,h3,h4{ margin:0; font-family:var(--font-display); font-weight:800; letter-spacing:-0.02em; text-wrap:balance; }
+  p{ margin:0; }
+  ul{ margin:0; padding:0; list-style:none; }
+  button,input{ font-family:inherit; }
+  img,svg{ display:block; max-width:100%; }
+
+  a{ color:inherit; }
+
+  :focus-visible{
+    outline:3px solid var(--ink);
+    outline-offset:2px;
+    border-radius:6px;
+  }
+
+  @media (prefers-reduced-motion: reduce){
+    *,*::before,*::after{
+      animation-duration:0.001ms !important;
+      animation-iteration-count:1 !important;
+      transition-duration:0.001ms !important;
+      scroll-behavior:auto !important;
+    }
+  }
+
+  .visually-hidden{
+    position:absolute; width:1px; height:1px; padding:0; margin:-1px;
+    overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0;
+  }
+
+  /* ---------------------------------------------------------------
+     SHELL
+     --------------------------------------------------------------- */
+  .app{
+    display:flex;
+    align-items:flex-start;
+    min-height:100vh;
+    width:100%;
+  }
+
+  /* ---------------------------------------------------------------
+     SIDEBAR
+     --------------------------------------------------------------- */
+  .sidebar{
+    flex:0 0 230px;
+    width:230px;
+    min-height:100vh;
+    background:var(--sidebar);
+    border-radius:0 32px 32px 0;
+    padding:28px 18px 20px;
+    display:flex;
+    flex-direction:column;
+    gap:28px;
+    position:sticky;
+    top:0;
+  }
+
+  .brand{
+    display:flex;
+    align-items:center;
+    gap:10px;
+    padding:0 6px;
+    color:var(--sidebar-text-active);
+  }
+  .brand-mark{
+    flex:0 0 auto;
+    width:34px;height:34px;
+    border-radius:10px;
+    background:var(--olive);
+    display:flex;align-items:center;justify-content:center;
+  }
+  .brand-mark svg{ width:20px;height:20px; }
+  .brand-name{
+    font-family:var(--font-display);
+    font-weight:800;
+    font-size:20px;
+    letter-spacing:-0.01em;
+  }
+
+  .nav-section + .nav-section{ margin-top:2px; }
+  .nav-label{
+    font-size:11px;
+    font-weight:700;
+    letter-spacing:0.12em;
+    color:var(--ink-faint);
+    text-transform:uppercase;
+    padding:0 10px;
+    margin-bottom:8px;
+    color:#6B6B6B;
+  }
+  .nav-list{ display:flex; flex-direction:column; gap:2px; }
+  .nav-item{
+    display:flex;
+    align-items:center;
+    gap:10px;
+    padding:10px 12px;
+    border-radius:var(--r-pill);
+    color:var(--sidebar-text);
+    text-decoration:none;
+    font-weight:600;
+    font-size:14.5px;
+    border:none;
+    background:transparent;
+    width:100%;
+    cursor:pointer;
+    transition:background-color .15s var(--ease), color .15s var(--ease);
+  }
+  .nav-item svg{ width:18px;height:18px; flex:0 0 auto; opacity:0.9; }
+  .nav-item:hover{ background:rgba(255,255,255,0.08); color:var(--sidebar-text-active); }
+  .nav-item.active{
+    background:var(--olive);
+    color:var(--ink);
+  }
+  .nav-item.active svg{ opacity:1; }
+
+  /* Dead Letter Queue: a nav item with a count > 0 needs to read as
+     "needs attention" even when it isn't the active page — a stronger,
+     warmer red instead of the neutral inactive grey. */
+  .nav-item.has-alert{ color:#F0A99B; }
+  .nav-item.has-alert:hover{ background:rgba(230,75,58,0.16); color:#FFD3C9; }
+  .nav-item.has-alert svg{ opacity:1; }
+
+  .nav-badge{
+    margin-left:auto;
+    background:var(--status-failed);
+    color:#fff;
+    font-family:var(--font-mono);
+    font-size:11px;
+    font-weight:700;
+    line-height:1;
+    padding:4px 7px;
+    border-radius:var(--r-pill);
+  }
+  .nav-item.active .nav-badge{ background:var(--ink); color:var(--cream); }
+  .nav-badge.alert{
+    background:#E64B3A;
+    box-shadow:0 0 0 3px rgba(230,75,58,0.28);
+    font-weight:800;
+  }
+
+  .sidebar-spacer{ flex:1 1 auto; }
+
+  .logout-item{
+    display:flex; align-items:center; gap:10px;
+    padding:10px 12px; border-radius:var(--r-pill);
+    color:var(--sidebar-text); font-weight:600; font-size:14.5px;
+    background:transparent; border:none; cursor:pointer; width:100%;
+    transition:background-color .15s var(--ease), color .15s var(--ease);
+  }
+  .logout-item:hover{ background:rgba(255,255,255,0.08); color:var(--sidebar-text-active); }
+  .logout-item svg{ width:18px; height:18px; flex:0 0 auto; }
+  .logout-item svg{ width:18px; height:18px; }
+
+  /* ---------------------------------------------------------------
+     MAIN
+     --------------------------------------------------------------- */
+  .main{
+    flex:1 1 auto;
+    min-width:0;
+    padding:28px 28px 40px;
+    display:flex;
+    flex-direction:column;
+    gap:26px;
+  }
+
+  .topbar{
+    display:flex;
+    align-items:center;
+    gap:14px;
+  }
+  .search{
+    flex:1 1 auto;
+    display:flex;
+    align-items:center;
+    gap:10px;
+    background:var(--surface);
+    border:2px solid var(--ink);
+    border-radius:var(--r-pill);
+    padding:11px 18px;
+    max-width:420px;
+  }
+  .search svg{ width:17px;height:17px; flex:0 0 auto; color:var(--ink-soft); }
+  .search input{
+    border:none; outline:none; background:transparent;
+    font-size:14.5px; font-weight:500; color:var(--ink); width:100%;
+    font-family:var(--font-body);
+  }
+  .search input::placeholder{ color:var(--ink-faint); }
+
+  .chips{ display:flex; gap:8px; }
+  .chip{
+    border:2px solid var(--ink);
+    background:transparent;
+    color:var(--ink);
+    font-weight:700;
+    font-size:13px;
+    padding:9px 16px;
+    border-radius:var(--r-pill);
+    cursor:pointer;
+    transition:background-color .15s var(--ease), color .15s var(--ease), transform .15s var(--ease);
+  }
+  .chip:hover{ transform:translateY(-1px); }
+  .chip.active{ background:var(--ink); color:var(--cream); }
+
+  .topbar-spacer{ flex:1 1 auto; }
+
+  .icon-btn{
+    position:relative;
+    width:42px;height:42px;
+    border-radius:50%;
+    border:2px solid var(--ink);
+    background:var(--surface);
+    display:flex;align-items:center;justify-content:center;
+    cursor:pointer;
+    flex:0 0 auto;
+    transition:transform .15s var(--ease), background-color .15s var(--ease);
+  }
+  .icon-btn:hover{ transform:translateY(-1px); background:var(--yellow); }
+  .icon-btn svg{ width:18px;height:18px; }
+  .icon-btn .dot{
+    position:absolute; top:6px; right:7px;
+    width:8px;height:8px; border-radius:50%;
+    background:var(--status-failed);
+    border:2px solid var(--surface);
+  }
+  .avatar{
+    width:42px;height:42px;border-radius:50%;
+    background:var(--periwinkle);
+    border:2px solid var(--ink);
+    display:flex;align-items:center;justify-content:center;
+    font-family:var(--font-display); font-weight:700; font-size:14px;
+    flex:0 0 auto;
+  }
+
+  .greeting{ display:flex; align-items:flex-start; gap:14px; }
+  .greeting-text h1{ font-size:clamp(26px,3vw,38px); line-height:1.08; }
+  .greeting-text p{
+    margin-top:8px; font-size:16px; color:var(--ink-soft); font-weight:500;
+    max-width:56ch;
+  }
+  .greeting-spark{ flex:0 0 auto; margin-top:4px; }
+
+  /* ---------------------------------------------------------------
+     STAT GRID
+     --------------------------------------------------------------- */
+  .stat-grid{
+    display:grid;
+    grid-template-columns:repeat(4,1fr);
+    gap:16px;
+  }
+  .stat-card{
+    position:relative;
+    overflow:hidden;
+    border-radius:var(--r-card);
+    padding:20px;
+    min-height:178px;
+    display:flex;
+    flex-direction:column;
+    gap:8px;
+    transition:transform .15s var(--ease), filter .15s var(--ease);
+  }
+  .stat-card:hover{ transform:translateY(-3px); filter:brightness(0.96); }
+  .stat-card.bg-yellow{ background:var(--yellow); }
+  .stat-card.bg-pink{ background:var(--pink); }
+  .stat-card.bg-olive{ background:var(--olive); }
+  .stat-card.bg-peri{ background:var(--periwinkle); }
+
+  .stat-label{
+    font-size:11.5px; font-weight:700; letter-spacing:0.1em;
+    text-transform:uppercase; color:var(--ink);
+    opacity:0.72;
+  }
+  .stat-value{
+    font-family:var(--font-display);
+    font-weight:800;
+    font-size:40px;
+    line-height:1;
+    letter-spacing:-0.01em;
+    font-variant-numeric:tabular-nums;
+  }
+  .stat-sub{ font-size:13px; font-weight:600; color:var(--ink); opacity:0.75; }
+
+  /* Active Jobs card: the big number gets its own explicit label right
+     underneath it, so "0" reads as "Active now" rather than a stray
+     figure — the two smaller numbers below stay clearly secondary. */
+  .stat-primary{ display:flex; flex-direction:column; gap:1px; }
+  .stat-primary-label{ font-size:12px; font-weight:700; color:var(--ink); opacity:0.65; }
+
+  .stat-deco{ position:absolute; opacity:0.9; pointer-events:none; }
+
+  /* throughput chart */
+  .chart-wrap{ margin-top:2px; position:relative; }
+  .chart-wrap canvas{ width:100%; height:78px; display:block; cursor:crosshair; }
+  /* gap sets a guaranteed floor between labels — justify-content only
+     distributes space ABOVE that floor — so labels can never collide or
+     overlap regardless of how narrow the card gets. */
+  .chart-x{
+    display:flex; justify-content:space-between; gap:8px;
+    font-family:var(--font-mono); font-size:9.5px; color:var(--ink);
+    opacity:0.55; margin-top:2px;
+  }
+  .chart-x span{ white-space:nowrap; flex:0 0 auto; }
+
+  /* by status */
+  .status-rows{ display:flex; flex-direction:column; gap:9px; margin-top:4px; }
+  .status-row{ display:flex; align-items:center; gap:10px; }
+  .status-row .dot{ width:10px;height:10px;border-radius:50%; flex:0 0 auto; }
+  .status-row .label{ font-size:13.5px; font-weight:600; color:var(--ink); opacity:0.8; }
+  .status-row .num{
+    margin-left:auto; font-family:var(--font-display); font-weight:800; font-size:20px;
+    font-variant-numeric:tabular-nums;
+  }
+
+  .stat-mini-row{ display:flex; align-items:baseline; gap:16px; margin-top:6px; }
+  .stat-mini{ display:flex; flex-direction:column; gap:2px; }
+  .stat-mini .n{ font-family:var(--font-display); font-weight:700; font-size:19px; opacity:0.85; font-variant-numeric:tabular-nums; }
+  .stat-mini .l{ font-size:10.5px; font-weight:700; letter-spacing:0.06em; text-transform:uppercase; opacity:0.6; }
+
+  /* ---------------------------------------------------------------
+     RECENT JOBS + DETAIL
+     --------------------------------------------------------------- */
+  .split-row{
+    display:grid;
+    grid-template-columns:1.15fr 1fr;
+    gap:16px;
+    align-items:start;
+  }
+
+  .panel{
+    background:var(--surface);
+    border:2px solid var(--ink);
+    border-radius:var(--r-card);
+    padding:20px;
+  }
+  .panel-head{
+    display:flex; align-items:baseline; justify-content:space-between;
+    margin-bottom:14px;
+  }
+  .panel-head h2{ font-size:18px; }
+  .panel-head .count{
+    font-family:var(--font-mono); font-size:12px; color:var(--ink-faint); font-weight:700;
+  }
+
+  .job-list{ display:flex; flex-direction:column; gap:6px; }
+  .job-row{
+    display:flex; align-items:center; gap:12px;
+    padding:10px 10px;
+    border-radius:16px;
+    border:2px solid transparent;
+    cursor:pointer;
+    background:transparent;
+    width:100%;
+    text-align:left;
+    transition:background-color .15s var(--ease), border-color .15s var(--ease);
+  }
+  /* var(--cream) sits almost on top of the panel's own var(--surface) —
+     too close in lightness to read as a hover state — so hover uses a
+     visible ink-tinted overlay instead, distinct from the selected fill. */
+  .job-row:hover{ background:rgba(20,20,20,0.06); }
+  .job-row.selected{ border-color:var(--ink); background:var(--cream); }
+  .job-row.selected:hover{ background:var(--cream); }
+
+  .job-icon{
+    flex:0 0 auto;
+    width:36px;height:36px;border-radius:50%;
+    display:flex;align-items:center;justify-content:center;
+    border:2px solid var(--ink);
+  }
+  .job-icon svg{ width:16px;height:16px; }
+  .job-icon.t-email{ background:var(--periwinkle); }
+  .job-icon.t-csv{ background:var(--yellow); }
+  .job-icon.t-resize{ background:var(--pink); }
+  .job-icon.t-imgproc{ background:var(--lavender); }
+  .job-icon.t-pipeline{ background:var(--olive); }
+
+  .job-main{ min-width:0; flex:1 1 auto; display:flex; flex-direction:column; gap:2px; }
+  .job-id{ font-family:var(--font-mono); font-weight:700; font-size:13px; }
+  .job-type{ font-size:12.5px; color:var(--ink-soft); font-weight:600; }
+
+  .job-status{
+    flex:0 0 auto;
+    display:flex; align-items:center; gap:6px;
+    font-size:11.5px; font-weight:700;
+    padding:6px 10px;
+    border-radius:var(--r-pill);
+    border:2px solid var(--ink);
+    white-space:nowrap;
+  }
+  .job-status .dot{ width:7px;height:7px;border-radius:50%; }
+  .status-completed{ color:var(--status-completed); }
+  .status-pending{ color:var(--status-pending); }
+  .status-failed{ color:var(--status-failed); }
+  .status-running{ color:var(--status-running); }
+  .job-status .dot.d-completed{ background:var(--status-completed); }
+  .job-status .dot.d-pending{ background:var(--status-pending); }
+  .job-status .dot.d-failed{ background:var(--status-failed); }
+  .job-status .dot.d-running{ background:var(--status-running); }
+
+  .job-duration{
+    flex:0 0 auto;
+    font-family:var(--font-mono); font-size:11.5px; font-weight:700;
+    background:var(--cream); border:2px solid var(--ink);
+    padding:6px 9px; border-radius:var(--r-pill);
+    min-width:64px; text-align:center;
+  }
+
+  .empty-note{ padding:18px 8px; color:var(--ink-faint); font-size:13.5px; font-weight:600; }
+
+  /* detail panel */
+  .detail-head{ display:flex; align-items:center; gap:12px; margin-bottom:12px; }
+  .detail-icon{
+    width:44px;height:44px;border-radius:50%;
+    border:2px solid var(--ink);
+    display:flex;align-items:center;justify-content:center;
+  }
+  .detail-icon svg{ width:19px;height:19px; }
+  .detail-id{ font-family:var(--font-mono); font-weight:700; font-size:15px; }
+  .detail-type{ font-size:12.5px; color:var(--ink-soft); font-weight:600; }
+
+  .tag-row{ display:flex; flex-wrap:wrap; gap:6px; margin:12px 0 14px; }
+  .tag{
+    font-family:var(--font-mono); font-size:11px; font-weight:700;
+    padding:6px 10px; border-radius:var(--r-pill);
+    border:2px solid var(--ink); background:var(--cream);
+  }
+  .tag.status-completed{ background:#E9F1E5; }
+  .tag.status-pending{ background:#F7EAD3; }
+  .tag.status-failed{ background:#FBE3DE; }
+
+  .timestamp-grid{
+    display:grid; grid-template-columns:1fr 1fr;
+    gap:10px 14px; margin-bottom:14px;
+  }
+  .ts{ display:flex; flex-direction:column; gap:2px; }
+  .ts .l{ font-size:10px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:var(--ink-faint); }
+  .ts .v{ font-family:var(--font-mono); font-size:12.5px; font-weight:700; }
+
+  .error-box{
+    display:flex; gap:8px;
+    background:#FBE3DE;
+    border:2px solid var(--status-failed);
+    color:#7A2E20;
+    border-radius:var(--r-chip);
+    padding:10px 12px;
+    font-size:12.5px; font-weight:600; line-height:1.4;
+    margin-bottom:14px;
+  }
+  .error-box svg{ flex:0 0 auto; width:16px;height:16px; margin-top:1px; color:var(--status-failed); }
+
+  .payload-label{ font-size:10.5px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:var(--ink-faint); margin-bottom:6px; }
+  .payload-block{
+    background:var(--ink); color:var(--cream);
+    border-radius:var(--r-chip);
+    padding:12px 14px;
+    font-family:var(--font-mono); font-size:12px; line-height:1.6;
+    overflow-x:auto;
+  }
+  .payload-block .k{ color:var(--olive); }
+  .payload-block .s{ color:var(--periwinkle); }
+  .payload-block .p{ color:var(--pink); }
+
+  /* ---------------------------------------------------------------
+     RIGHT RAIL
+     --------------------------------------------------------------- */
+  .rail{
+    flex:0 0 320px;
+    width:320px;
+    padding:28px 28px 40px 0;
+    display:flex;
+    flex-direction:column;
+    gap:16px;
+    position:sticky;
+    top:0;
+    max-height:100vh;
+    overflow-y:auto;
+  }
+
+  .cal-card{
+    background:var(--lavender);
+    border:2px solid var(--ink);
+    border-radius:var(--r-card);
+    padding:18px;
+  }
+  .cal-head{ display:flex; align-items:center; justify-content:space-between; margin-bottom:12px; }
+  .cal-head h3{ font-size:15px; }
+  .cal-nav{ display:flex; gap:6px; }
+  .cal-nav button{
+    width:26px;height:26px; border-radius:50%;
+    border:2px solid var(--ink); background:transparent;
+    display:flex;align-items:center;justify-content:center;
+    cursor:pointer;
+    transition:background-color .15s var(--ease), transform .15s var(--ease);
+  }
+  .cal-nav button:hover{ background:var(--yellow); transform:translateY(-1px); }
+  .cal-nav svg{ width:12px;height:12px; }
+  .cal-grid{ display:grid; grid-template-columns:repeat(7,1fr); gap:4px; text-align:center; }
+  .cal-grid .dow{ font-size:10px; font-weight:700; color:var(--ink-soft); opacity:0.65; padding-bottom:4px; }
+  .cal-grid .day{
+    position:relative;
+    font-family:var(--font-mono); font-size:12px; font-weight:700;
+    padding:6px 0; border-radius:10px;
+  }
+  .cal-grid .day.today{ background:var(--pink); border:2px solid var(--ink); }
+  .cal-grid .day.blank{ visibility:hidden; }
+
+  .cta-pill{
+    display:flex; align-items:center; justify-content:center; gap:8px;
+    background:var(--ink); color:var(--cream);
+    font-family:var(--font-display); font-weight:700; font-size:15px;
+    border:none; border-radius:var(--r-pill);
+    padding:15px 20px; cursor:pointer;
+    transition:transform .15s var(--ease), background-color .15s var(--ease);
+  }
+  .cta-pill:hover{ transform:translateY(-2px); background:#000; }
+  .cta-pill svg{ width:16px;height:16px; }
+
+  .timeline-card{
+    background:var(--surface);
+    border:2px solid var(--ink);
+    border-radius:var(--r-card);
+    padding:18px 18px 16px;
+  }
+  .timeline-card h3{ font-size:15px; margin-bottom:14px; }
+  .timeline{ display:flex; flex-direction:column; }
+  .tl-item{ display:flex; gap:10px; position:relative; padding-bottom:16px; }
+  .tl-item:last-child{ padding-bottom:4px; }
+  .tl-line{
+    position:absolute; left:11px; top:24px; bottom:0;
+    width:2px; background:var(--ink); opacity:0.15;
+  }
+  .tl-item:last-child .tl-line{ display:none; }
+  .tl-dot{
+    flex:0 0 auto; width:24px;height:24px; border-radius:50%;
+    border:2px solid var(--ink);
+    display:flex;align-items:center;justify-content:center;
+    z-index:1;
+  }
+  .tl-dot svg{ width:11px;height:11px; }
+  .tl-dot.d-completed{ background:#E9F1E5; }
+  .tl-dot.d-failed{ background:#FBE3DE; }
+  .tl-dot.d-pending{ background:#F7EAD3; }
+  .tl-body{ padding-top:2px; }
+  .tl-time{ font-family:var(--font-mono); font-size:11px; font-weight:700; color:var(--ink-faint); }
+  .tl-text{ font-size:12.5px; font-weight:600; margin-top:1px; line-height:1.4; }
+  .tl-text b{ font-family:var(--font-mono); font-weight:700; }
+
+  .view-all-btn{
+    width:100%; margin-top:14px;
+    display:flex; align-items:center; justify-content:center; gap:6px;
+    background:var(--ink); color:var(--cream);
+    font-weight:700; font-size:13px;
+    border:none; border-radius:var(--r-pill);
+    padding:11px 16px; cursor:pointer;
+    transition:transform .15s var(--ease);
+  }
+  .view-all-btn:hover{ transform:translateY(-1px); }
+  .view-all-btn svg{ width:16px; height:16px; flex:0 0 auto; }
+
+  /* ---------------------------------------------------------------
+     CHART TOOLTIP
+     --------------------------------------------------------------- */
+  .chart-tooltip{
+    position:fixed;
+    pointer-events:none;
+    background:var(--ink);
+    color:var(--cream);
+    font-family:var(--font-mono);
+    font-size:11px;
+    font-weight:700;
+    padding:6px 9px;
+    border-radius:8px;
+    transform:translate(-50%,-130%);
+    white-space:nowrap;
+    z-index:50;
+    opacity:0;
+    transition:opacity .1s var(--ease);
+  }
+  .chart-tooltip.show{ opacity:1; }
+
+  /* ---------------------------------------------------------------
+     SUBMIT MODAL — built entirely from existing tokens/components
+     (same border/radius/font treatment as the rest of the page) so it
+     reads as part of the same system rather than a bolted-on dialog.
+     --------------------------------------------------------------- */
+  .modal-overlay{
+    position:fixed; inset:0; background:rgba(20,20,20,0.45);
+    display:flex; align-items:center; justify-content:center;
+    z-index:100; padding:20px;
+  }
+  .modal-overlay[hidden]{ display:none; }
+  .modal-card{
+    background:var(--surface); border:2px solid var(--ink);
+    border-radius:var(--r-card); padding:22px;
+    width:100%; max-width:440px; max-height:88vh; overflow-y:auto;
+  }
+  .modal-head{ display:flex; align-items:center; justify-content:space-between; margin-bottom:14px; }
+  .modal-head h3{ font-size:17px; }
+  .modal-close{
+    width:30px;height:30px;border-radius:50%;border:2px solid var(--ink);
+    background:transparent; font-size:16px; line-height:1; cursor:pointer;
+    display:flex;align-items:center;justify-content:center;
+    transition:background-color .15s var(--ease);
+  }
+  .modal-close:hover{ background:var(--yellow); }
+  #submitTypeChips, #submitTypeChipsInline{ flex-wrap:wrap; margin-bottom:16px; }
+  #submitTypeChips .chip, #submitTypeChipsInline .chip{ font-size:11.5px; padding:7px 12px; }
+  .field{ margin-bottom:12px; }
+  .field label{
+    display:block; font-size:11px; font-weight:700; letter-spacing:0.04em;
+    text-transform:uppercase; color:var(--ink-soft); margin-bottom:5px;
+  }
+  .field input, .field textarea{
+    width:100%; border:2px solid var(--ink); border-radius:12px;
+    padding:9px 12px; font-family:var(--font-body); font-size:13.5px;
+    background:var(--cream); color:var(--ink);
+  }
+  .field input:focus, .field textarea:focus{ outline:none; border-color:var(--status-running); }
+  .field textarea{ min-height:64px; resize:vertical; font-family:var(--font-mono); font-size:12px; }
+  .field-success{ color:var(--status-completed) !important; }
+
+  /* ---------------------------------------------------------------
+     VIEWS / SPA ROUTING — one <section class="view"> per sidebar tab.
+     .main keeps the topbar->view 26px gap; the visible .view carries
+     the SAME 26px rhythm between its own greeting/cards/panels that
+     the dashboard content always had, just moved down one level so
+     swapping views doesn't disturb that spacing.
+     --------------------------------------------------------------- */
+  .view{ display:flex; flex-direction:column; gap:26px; }
+  .view[hidden]{ display:none; }
+
+  /* Dead Letter Queue list — richer than a plain .job-row (it carries
+     its own error message + retry action inline), so each entry is a
+     bordered card using the same 2px-ink-border language as every
+     other panel/chip on the page. */
+  .dlq-list{ display:flex; flex-direction:column; gap:10px; }
+  .dlq-row{
+    border:2px solid var(--ink); border-radius:16px; padding:14px;
+    display:flex; flex-direction:column; gap:10px;
+  }
+  .dlq-row-head{ display:flex; align-items:center; gap:12px; }
+  .dlq-row-head .job-duration{ margin-left:auto; }
+  .dlq-row .error-box{ margin-bottom:0; }
+
+  .placeholder-panel{
+    display:flex; flex-direction:column; align-items:center; text-align:center;
+    padding:56px 24px;
+  }
+  .placeholder-heading{ font-weight:700; font-size:15px; margin-top:14px; }
+  .placeholder-sub{ color:var(--ink-soft); font-size:13.5px; margin-top:6px; max-width:44ch; }
+
+  /* ---------------------------------------------------------------
+     RESPONSIVE
+     --------------------------------------------------------------- */
+  @media (max-width:1180px){
+    .app{ flex-direction:column; }
+    .sidebar{
+      position:relative; top:auto;
+      width:100%; min-height:auto;
+      border-radius:0 0 28px 28px;
+      flex-direction:row; align-items:center; flex-wrap:wrap;
+      gap:14px 22px;
+      padding:16px 20px;
+    }
+    .brand{ flex:0 0 auto; }
+    .nav-section{ display:flex; align-items:center; gap:6px; }
+    .nav-label{ display:none; }
+    .nav-list{ flex-direction:row; flex-wrap:wrap; }
+    .sidebar-spacer{ display:none; }
+    .logout-item{ width:auto; }
+    .rail{ width:100%; flex:1 1 auto; position:relative; top:auto; max-height:none; padding:0 28px 40px; }
+    .stat-grid{ grid-template-columns:repeat(2,1fr); }
+  }
+
+  @media (max-width:760px){
+    .split-row{ grid-template-columns:1fr; }
+    .stat-grid{ grid-template-columns:1fr 1fr; }
+    .topbar{ flex-wrap:wrap; }
+    .search{ max-width:none; order:1; flex:1 1 100%; }
+    .chips{ order:2; }
+    .topbar-spacer{ display:none; }
+  }
+
+  @media (max-width:520px){
+    .stat-grid{ grid-template-columns:1fr; }
+    .timestamp-grid{ grid-template-columns:1fr; }
+    .main,.rail{ padding-left:16px; padding-right:16px; }
+  }
+
+  /* Very narrow phones: icon + id/type no longer share a line with the
+     status pill and duration tag without forcing a horizontal scroll —
+     let the row wrap to a second line instead. */
+  @media (max-width:400px){
+    .job-row{ flex-wrap:wrap; row-gap:6px; padding:10px 8px; }
+    .job-status{ margin-left:48px; }
+    .panel{ padding:16px; }
+  }
+</style>
+
+<div class="app">
+
+  <!-- ================= SIDEBAR ================= -->
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none"><path d="M2 12h4l2-7 4 14 3-9 2 6h5" stroke="#141414" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </span>
+      <span class="brand-name">Relay</span>
+    </div>
+
+    <nav class="nav-section">
+      <p class="nav-label">General</p>
+      <ul class="nav-list">
+        <li>
+          <a class="nav-item" href="#dashboard" data-route="dashboard">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+            Dashboard
+          </a>
+        </li>
+        <li>
+          <a class="nav-item" href="#jobs" data-route="jobs">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+            Jobs
+          </a>
+        </li>
+        <li>
+          <a class="nav-item" href="#submit" data-route="submit">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4 20-7Z"/></svg>
+            Submit
+          </a>
+        </li>
+        <li>
+          <a class="nav-item has-alert" href="#dlq" data-route="dlq" id="dlqNavItem">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9 10c0-1.5 3-1.5 3 0s-3 1.5-3 3M12 17h.01"/></svg>
+            Dead Letter Queue
+            <span class="nav-badge alert" id="dlqBadge">1</span>
+          </a>
+        </li>
+        <li>
+          <a class="nav-item" href="#statistics" data-route="statistics">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 20V10M10 20V4M17 20v-7"/></svg>
+            Statistics
+          </a>
+        </li>
+        <li>
+          <a class="nav-item" href="#settings" data-route="settings">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.2a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.2a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.2a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9c.2.6.7 1 1.5 1H21a2 2 0 1 1 0 4h-.2a1.6 1.6 0 0 0-1.4 1Z"/></svg>
+            Settings
+          </a>
+        </li>
+      </ul>
+    </nav>
+
+    <div class="sidebar-spacer"></div>
+
+    <button class="logout-item" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>
+      Log out
+    </button>
+  </aside>
+
+  <!-- ================= MAIN ================= -->
+  <main class="main">
+
+    <div class="topbar">
+      <label class="search">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+        <span class="visually-hidden">Search jobs and queues</span>
+        <input id="searchInput" type="text" placeholder="Search jobs, queues…">
+      </label>
+      <div class="chips" id="statusChips" role="group" aria-label="Filter jobs by status">
+        <button class="chip active" data-filter="all" type="button">All</button>
+        <button class="chip" data-filter="pending" type="button">Pending</button>
+        <button class="chip" data-filter="failed" type="button">Failed</button>
+      </div>
+      <div class="topbar-spacer"></div>
+      <button class="icon-btn" type="button" title="Refresh" id="refreshBtn">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.3"/><path d="M21 3v6h-6"/></svg>
+      </button>
+      <button class="icon-btn" type="button" title="Notifications">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
+        <span class="dot" aria-hidden="true"></span>
+      </button>
+      <div class="avatar" title="Kriti">K</div>
+    </div>
+
+    <!-- ================= DASHBOARD ================= -->
+    <section class="view" data-view="dashboard">
+
+      <div class="greeting">
+        <div class="greeting-text">
+          <h1>Queue's running smooth, Kriti</h1>
+          <p id="dashboardGreetingSubtitle">37 jobs processed today, 1 needs your attention in the dead letter queue.</p>
+        </div>
+        <svg class="greeting-spark" width="40" height="40" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+          <path d="M20 2 L23.5 16 L38 20 L23.5 24 L20 38 L16.5 24 L2 20 L16.5 16 Z" fill="var(--yellow)" stroke="var(--ink)" stroke-width="2" stroke-linejoin="round"/>
+        </svg>
+      </div>
+
+      <!-- ============ STAT GRID ============ -->
+      <section class="stat-grid" aria-label="Queue statistics">
+
+        <div class="stat-card bg-yellow">
+          <svg class="stat-deco" style="top:14px;right:14px" width="30" height="30" viewBox="0 0 30 30" fill="none" aria-hidden="true">
+            <path d="M15 2c1 4-1 5 3 6-4 1-2 2-3 6-1-4 1-5-3-6 4-1 2-2 3-6Z" fill="var(--ink)" opacity="0.14"/>
+          </svg>
+          <p class="stat-label">Queue Depth</p>
+          <p class="stat-value">0</p>
+          <p class="stat-sub">waiting to run</p>
+        </div>
+
+        <div class="stat-card bg-pink">
+          <svg class="stat-deco" style="top:14px;right:16px" width="26" height="24" viewBox="0 0 26 24" fill="none" aria-hidden="true">
+            <path d="M13 22C4 16 1 11 3 7c2-4 7-4 10 0 3-4 8-4 10 0 2 4-1 9-10 15Z" fill="var(--ink)" opacity="0.14"/>
+          </svg>
+          <p class="stat-label">Throughput</p>
+          <p class="stat-sub" style="margin-top:-4px;">last 60 minutes</p>
+          <div class="chart-wrap">
+            <canvas id="throughputChart" width="300" height="78" role="img" aria-label="Throughput line chart, mostly flat with one spike to five jobs around 11:47 AM"></canvas>
+          </div>
+          <div class="chart-x" id="throughputXAxis" aria-hidden="true"></div>
+        </div>
+
+        <div class="stat-card bg-olive">
+          <p class="stat-label">By Status</p>
+          <div class="status-rows">
+            <div class="status-row"><span class="dot" style="background:var(--status-completed)"></span><span class="label">Completed</span><span class="num">34</span></div>
+            <div class="status-row"><span class="dot" style="background:var(--status-pending)"></span><span class="label">Pending</span><span class="num">1</span></div>
+            <div class="status-row"><span class="dot" style="background:var(--status-failed)"></span><span class="label">Failed</span><span class="num">2</span></div>
+          </div>
+        </div>
+
+        <div class="stat-card bg-peri">
+          <svg class="stat-deco" style="top:12px;right:12px" width="34" height="34" viewBox="0 0 34 34" fill="none" aria-hidden="true">
+            <path d="M17 1c1.2 5 1 6.8 4.5 8.5C18 11.2 18.2 13 17 18c-1.2-5-1-6.8-4.5-8.5C16 8.2 15.8 6 17 1Z" fill="var(--status-running)" opacity="0.35"/>
+          </svg>
+          <p class="stat-label">Active Jobs</p>
+          <div class="stat-primary">
+            <p class="stat-value">0</p>
+            <p class="stat-primary-label">Active now</p>
+          </div>
+          <div class="stat-mini-row">
+            <div class="stat-mini"><span class="n">7</span><span class="l">Last hour</span></div>
+            <div class="stat-mini"><span class="n">2.5s</span><span class="l">Avg duration</span></div>
+          </div>
+        </div>
+
+      </section>
+
+      <!-- ============ RECENT JOBS + DETAIL ============ -->
+      <section class="split-row">
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Recent Jobs</h2>
+            <span class="count" id="jobCount">7 jobs</span>
+          </div>
+          <div class="job-list" id="jobList"></div>
+        </div>
+
+        <div class="panel" id="detailPanel"></div>
+
+      </section>
+
+    </section>
+
+    <!-- ================= JOBS (all jobs) ================= -->
+    <section class="view" data-view="jobs" hidden>
+      <div class="greeting">
+        <div class="greeting-text">
+          <h1>All jobs</h1>
+          <p id="jobsViewSubtitle">Every job for Kriti, newest first.</p>
+        </div>
+        <svg class="greeting-spark" width="40" height="40" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+          <path d="M20 2 L23.5 16 L38 20 L23.5 24 L20 38 L16.5 24 L2 20 L16.5 16 Z" fill="var(--periwinkle)" stroke="var(--ink)" stroke-width="2" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <section class="split-row">
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Jobs</h2>
+            <span class="count" id="jobCountFull">0 jobs</span>
+          </div>
+          <div class="job-list" id="jobListFull"></div>
+        </div>
+        <div class="panel" id="detailPanelJobs"></div>
+      </section>
+    </section>
+
+    <!-- ================= DEAD LETTER QUEUE ================= -->
+    <section class="view" data-view="dlq" hidden>
+      <div class="greeting">
+        <div class="greeting-text">
+          <h1>Dead letter queue</h1>
+          <p>Jobs that exhausted every retry — review the error, then retry or leave for later.</p>
+        </div>
+        <svg class="greeting-spark" width="40" height="40" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+          <path d="M20 2 L23.5 16 L38 20 L23.5 24 L20 38 L16.5 24 L2 20 L16.5 16 Z" fill="var(--pink)" stroke="var(--ink)" stroke-width="2" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Failed jobs</h2>
+          <span class="count" id="dlqCount">0 jobs</span>
+        </div>
+        <div id="dlqList"></div>
+      </div>
+    </section>
+
+    <!-- ================= SUBMIT (inline) ================= -->
+    <section class="view" data-view="submit" hidden>
+      <div class="greeting">
+        <div class="greeting-text">
+          <h1>Submit a job</h1>
+          <p>Send a new job straight to the queue — same form as the quick-submit button.</p>
+        </div>
+        <svg class="greeting-spark" width="40" height="40" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+          <path d="M20 2 L23.5 16 L38 20 L23.5 24 L20 38 L16.5 24 L2 20 L16.5 16 Z" fill="var(--olive)" stroke="var(--ink)" stroke-width="2" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <div class="panel" style="max-width:520px;">
+        <div class="chips" id="submitTypeChipsInline" role="group" aria-label="Job type">
+          <button class="chip active" data-type="send_email" type="button">Send Email</button>
+          <button class="chip" data-type="process_csv" type="button">Process CSV</button>
+          <button class="chip" data-type="resize_image" type="button">Resize Image</button>
+          <button class="chip" data-type="image_processor" type="button">Image Processor</button>
+          <button class="chip" data-type="data_pipeline" type="button">Data Pipeline</button>
+        </div>
+        <form id="submitFormInline">
+          <div id="submitFieldsInline"></div>
+          <p class="empty-note" id="submitErrorInline" style="display:none;padding:8px 0 0;"></p>
+          <button type="submit" class="cta-pill" id="submitFormBtnInline" style="width:100%;margin-top:6px;">Submit job</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- ================= PLACEHOLDER (Statistics/Settings) ================= -->
+    <section class="view" data-view="placeholder" hidden>
+      <div class="greeting">
+        <div class="greeting-text">
+          <h1 id="placeholderTitle">Statistics</h1>
+          <p id="placeholderText">Coming soon.</p>
+        </div>
+        <svg class="greeting-spark" width="40" height="40" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+          <path d="M20 2 L23.5 16 L38 20 L23.5 24 L20 38 L16.5 24 L2 20 L16.5 16 Z" fill="var(--lavender)" stroke="var(--ink)" stroke-width="2" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <div class="panel placeholder-panel">
+        <svg width="52" height="52" viewBox="0 0 52 52" fill="none" aria-hidden="true">
+          <path d="M26 4c2 8-2 10 6 12-8 2-4 4-6 12-2-8 2-10-6-12 8-2 4-4 6-12Z" fill="var(--ink)" opacity="0.12"/>
+        </svg>
+        <p class="placeholder-heading">This section isn't wired up to the backend yet.</p>
+        <p class="placeholder-sub">Everything real lives in Dashboard, Jobs, Dead Letter Queue, and Submit — check back here soon.</p>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ================= RIGHT RAIL ================= -->
+  <aside class="rail">
+
+    <div class="cal-card">
+      <div class="cal-head">
+        <h3 id="calMonthLabel">August 2026</h3>
+        <div class="cal-nav">
+          <button type="button" id="calPrevBtn" title="Previous month"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg></button>
+          <button type="button" id="calNextBtn" title="Next month"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></button>
+        </div>
+      </div>
+      <div class="cal-grid" id="calGrid"></div>
+    </div>
+
+    <button class="cta-pill" type="button" id="openSubmitBtn">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+      Submit job
+    </button>
+
+    <div class="timeline-card">
+      <h3>Today's activity</h3>
+      <div class="timeline" id="timelineList"></div>
+      <button class="view-all-btn" type="button">
+        View all details
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+      </button>
+    </div>
+
+  </aside>
+
+</div>
+
+<div class="chart-tooltip" id="chartTooltip" role="tooltip"></div>
+
+<div class="modal-overlay" id="submitModalOverlay" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="submitModalTitle">
+    <div class="modal-head">
+      <h3 id="submitModalTitle">Submit a job</h3>
+      <button type="button" class="modal-close" id="submitModalClose" aria-label="Close">×</button>
+    </div>
+    <div class="chips" id="submitTypeChips" role="group" aria-label="Job type">
+      <button class="chip active" data-type="send_email" type="button">Send Email</button>
+      <button class="chip" data-type="process_csv" type="button">Process CSV</button>
+      <button class="chip" data-type="resize_image" type="button">Resize Image</button>
+      <button class="chip" data-type="image_processor" type="button">Image Processor</button>
+      <button class="chip" data-type="data_pipeline" type="button">Data Pipeline</button>
+    </div>
+    <form id="submitForm">
+      <div id="submitFields"></div>
+      <p class="empty-note" id="submitError" style="display:none;padding:8px 0 0;"></p>
+      <button type="submit" class="cta-pill" id="submitFormBtn" style="width:100%;margin-top:6px;">Submit job</button>
+    </form>
+  </div>
+</div>
+
+<script>
+(function(){
+  "use strict";
+
+  /* -----------------------------------------------------------
+     CONFIG — the one place to point this dashboard at a different
+     backend. Relative (empty string) on purpose: this page is served
+     same-origin by the API's own GET /dashboard route (in every
+     environment, including Railway), so a relative path always resolves
+     to the right host and no CORS configuration is ever needed.
+     ----------------------------------------------------------- */
+  var API_BASE = "";
+
+  // There is no auth in this backend — every /jobs call is scoped by a
+  // free-text user_id query param. This matches "Kriti" already shown in
+  // the greeting/avatar in the markup above.
+  var USER_ID = "Kriti";
+
+  var POLL_MS = 3000;
+
+  var reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  /* -----------------------------------------------------------
+     ICONS (per job type)
+     ----------------------------------------------------------- */
+  var ICONS = {
+    send_email: '<svg viewBox="0 0 24 24" fill="none" stroke="#141414" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m2 7 10 6 10-6"/></svg>',
+    process_csv: '<svg viewBox="0 0 24 24" fill="none" stroke="#141414" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M8 13h8M8 17h8"/></svg>',
+    resize_image: '<svg viewBox="0 0 24 24" fill="none" stroke="#141414" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg>',
+    image_processor: '<svg viewBox="0 0 24 24" fill="none" stroke="#141414" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 2 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5M3 17l9 5 9-5"/></svg>',
+    data_pipeline: '<svg viewBox="0 0 24 24" fill="none" stroke="#141414" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>'
+  };
+  var TYPE_CLASS = { send_email:"t-email", process_csv:"t-csv", resize_image:"t-resize", image_processor:"t-imgproc", data_pipeline:"t-pipeline" };
+  var TYPE_LABEL = { send_email:"Send Email", process_csv:"Process CSV", resize_image:"Resize Image", image_processor:"Image Processor", data_pipeline:"Data Pipeline" };
+
+  var STATUS_ICON = {
+    completed: '<svg viewBox="0 0 24 24" fill="none" stroke="#4F7942" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m5 13 4 4L19 7"/></svg>',
+    failed: '<svg viewBox="0 0 24 24" fill="none" stroke="#D9634F" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+    pending: '<svg viewBox="0 0 24 24" fill="none" stroke="#C98A2B" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>'
+  };
+
+  /* -----------------------------------------------------------
+     TIME HELPERS — backend timestamps (created_at/started_at/
+     completed_at) are naive ISO strings (UTC, but no offset marker),
+     so parseUtc appends one before handing off to Date().
+     ----------------------------------------------------------- */
+  var TZ_SUFFIX = /(Z|[+-]\d{2}:\d{2})$/;
+  function parseUtc(iso){
+    if (!iso) return null;
+    return new Date(TZ_SUFFIX.test(iso) ? iso : iso + "Z");
+  }
+  function shortId(id){ return id ? id.slice(0, 8) : ""; }
+
+  var rtf = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
+  var RELATIVE_UNITS = [["year",31536000],["month",2592000],["week",604800],["day",86400],["hour",3600],["minute",60]];
+  function formatRelativeTime(iso){
+    var d = parseUtc(iso);
+    if (!d) return "—";
+    var seconds = (d.getTime() - Date.now()) / 1000;
+    var abs = Math.abs(seconds);
+    if (abs < 5) return "just now";
+    for (var i = 0; i < RELATIVE_UNITS.length; i++){
+      if (abs >= RELATIVE_UNITS[i][1]){
+        return rtf.format(Math.round(seconds / RELATIVE_UNITS[i][1]), RELATIVE_UNITS[i][0]);
+      }
+    }
+    return rtf.format(Math.round(seconds), "second");
+  }
+
+  function formatDuration(startIso, endIso){
+    if (!startIso) return "—";
+    var start = parseUtc(startIso).getTime();
+    var end = endIso ? parseUtc(endIso).getTime() : Date.now();
+    var ms = Math.max(0, end - start);
+    if (ms < 1000) return ms + "ms";
+    var s = ms / 1000;
+    if (s < 60) return s.toFixed(1) + "s";
+    var m = Math.floor(s / 60), remS = Math.round(s % 60);
+    if (m < 60) return m + "m " + remS + "s";
+    var h = Math.floor(m / 60), remM = m % 60;
+    return h + "h " + remM + "m";
+  }
+
+  var clockFmt = new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true });
+  function formatClockTime(iso){
+    var d = parseUtc(iso);
+    return d ? clockFmt.format(d) : "—";
+  }
+  var shortClockFmt = new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit", hour12: false });
+  function formatShortClock(iso){
+    var d = parseUtc(iso);
+    return d ? shortClockFmt.format(d) : "—";
+  }
+
+  /* -----------------------------------------------------------
+     API LAYER — every call this dashboard makes, matching the real
+     FastAPI routes exactly (api/routes/jobs.py, api/routes/admin.py).
+     ----------------------------------------------------------- */
+  function apiFetch(path, options){
+    return fetch(API_BASE + path, options).then(function(res){
+      if (!res.ok){
+        return res.json().catch(function(){ return null; }).then(function(body){
+          var msg = (body && body.error) || ("Request failed (" + res.status + ")");
+          if (res.status === 429 && body && body.retry_after){
+            msg = "Rate limit exceeded — try again in " + body.retry_after + "s";
+          } else if (body && body.detail){
+            msg = body.detail;
+          }
+          var err = new Error(msg);
+          err.status = res.status;
+          err.body = body;
+          throw err;
+        });
+      }
+      if (res.status === 204) return null;
+      return res.json();
+    });
+  }
+
+  function apiGetJobs(params){
+    var qs = "user_id=" + encodeURIComponent(USER_ID) + "&limit=" + params.limit + "&offset=0";
+    if (params.status) qs += "&status=" + encodeURIComponent(params.status);
+    return apiFetch("/jobs?" + qs);
+  }
+  function apiGetJob(jobId){ return apiFetch("/jobs/" + encodeURIComponent(jobId)); }
+  function apiSubmitJob(body){
+    return apiFetch("/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+  }
+  function apiGetStats(){ return apiFetch("/admin/stats"); }
+  function apiGetQueueHistory(){ return apiFetch("/admin/queue-history"); }
+  function apiGetDlq(params){
+    var qs = "limit=" + ((params && params.limit) || 50) + "&offset=0";
+    return apiFetch("/admin/dlq?" + qs);
+  }
+  function apiRetryDlqJob(jobId){ return apiFetch("/admin/dlq/" + encodeURIComponent(jobId) + "/retry", { method: "POST" }); }
+
+  /* -----------------------------------------------------------
+     STATE
+     ----------------------------------------------------------- */
+  var state = {
+    activeFilter: "all",
+    searchTerm: ""
+  };
+  var firstStatsLoad = true;
+  var lastDlqCount = 0;
+
+  function escapeHtml(v){
+    return String(v).replace(/[&<>"']/g, function(c){
+      return ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c];
+    });
+  }
+
+  function payloadHtml(payload){
+    var lines = Object.keys(payload).map(function(k){
+      var v = payload[k];
+      var vs;
+      if (Array.isArray(v)){
+        vs = '[' + v.map(function(x){ return '<span class="s">"'+escapeHtml(x)+'"</span>'; }).join(', ') + ']';
+      } else {
+        vs = '<span class="s">"'+escapeHtml(v)+'"</span>';
+      }
+      return '&nbsp;&nbsp;<span class="k">"'+escapeHtml(k)+'"</span>: '+vs;
+    });
+    return '{<br>' + lines.join(',<br>') + '<br>}';
+  }
+
+  function statusPillHtml(status){
+    return '<span class="job-status status-'+status+'"><span class="dot d-'+status+'"></span>'+
+      status.charAt(0).toUpperCase()+status.slice(1)+'</span>';
+  }
+
+  /* -----------------------------------------------------------
+     JOB LIST + DETAIL — shared between the Dashboard's "Recent Jobs"
+     panel and the full "Jobs" tab. Each caller gets its own instance
+     (own selection state, own DOM targets) via createJobListView(), so
+     the two views never fight over which job is selected.
+     ----------------------------------------------------------- */
+  function renderJobRowsInto(listEl, countEl, jobs, term, selectedId, onSelect){
+    var list = jobs.filter(function(j){
+      if (!term) return true;
+      return j.job_id.toLowerCase().indexOf(term) !== -1 ||
+        TYPE_LABEL[j.type].toLowerCase().indexOf(term) !== -1;
+    });
+
+    countEl.textContent = list.length + (list.length === 1 ? " job" : " jobs");
+
+    if (list.length === 0){
+      listEl.innerHTML = '<p class="empty-note">No jobs match that filter yet.</p>';
+      return;
+    }
+
+    listEl.innerHTML = list.map(function(j){
+      var sel = j.job_id === selectedId ? " selected" : "";
+      var duration = j.started_at ? formatDuration(j.started_at, j.completed_at) : "—";
+      return (
+        '<button class="job-row'+sel+'" type="button" data-id="'+j.job_id+'">'+
+          '<span class="job-icon '+TYPE_CLASS[j.type]+'">'+ICONS[j.type]+'</span>'+
+          '<span class="job-main">'+
+            '<span class="job-id">'+shortId(j.job_id)+'</span>'+
+            '<span class="job-type">'+TYPE_LABEL[j.type]+'</span>'+
+          '</span>'+
+          statusPillHtml(j.status)+
+          '<span class="job-duration">'+duration+'</span>'+
+        '</button>'
+      );
+    }).join("");
+
+    Array.prototype.forEach.call(listEl.querySelectorAll(".job-row"), function(row){
+      row.addEventListener("click", function(){ onSelect(row.getAttribute("data-id")); });
+    });
+  }
+
+  function renderJobDetailInto(container, j, onRetrySuccess){
+    var tags = '<span class="tag">'+TYPE_LABEL[j.type]+'</span>';
+    // The API returns retry_count as a plain integer — there's no MAX_RETRIES
+    // field on any response (it's a worker-side env var), so we show the
+    // count rather than guess at a "x/y" ceiling.
+    if (j.retry_count > 0) tags += '<span class="tag status-'+j.status+'">Retried '+j.retry_count+'&times;</span>';
+    tags += '<span class="tag status-'+j.status+'">'+j.status.charAt(0).toUpperCase()+j.status.slice(1)+'</span>';
+
+    var errorHtml = "";
+    if (j.error_message){
+      errorHtml = '<div class="error-box">'+
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg>'+
+        '<span>'+escapeHtml(j.error_message)+'</span></div>';
+    }
+
+    // A "Retry" action only exists for jobs FastAPI still has parked in the
+    // dead_letter_queue table — status:"failed" is necessary but not
+    // sufficient (an already-retried job can still show failed briefly).
+    // Rather than guess, we call the real endpoint and surface its own
+    // 404 if the job has already left the DLQ.
+    var retryHtml = "";
+    if (j.status === "failed"){
+      retryHtml =
+        '<button type="button" class="cta-pill job-retry-btn" style="width:100%;margin-bottom:12px;">'+
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.3"/><path d="M21 3v6h-6"/></svg>'+
+          'Retry job'+
+        '</button>'+
+        '<p class="empty-note job-retry-status" style="display:none;padding:0 0 10px;"></p>';
+    }
+
+    container.innerHTML =
+      '<div class="panel-head"><h2>Job details</h2></div>'+
+      '<div class="detail-head">'+
+        '<span class="detail-icon '+TYPE_CLASS[j.type]+'" style="background:var(--cream)">'+ICONS[j.type]+'</span>'+
+        '<div><div class="detail-id">'+shortId(j.job_id)+'</div><div class="detail-type">'+TYPE_LABEL[j.type]+'</div></div>'+
+      '</div>'+
+      '<div class="tag-row">'+tags+'</div>'+
+      '<div class="timestamp-grid">'+
+        '<div class="ts"><span class="l">Created</span><span class="v">'+formatClockTime(j.created_at)+'</span></div>'+
+        '<div class="ts"><span class="l">Started</span><span class="v">'+formatClockTime(j.started_at)+'</span></div>'+
+        '<div class="ts"><span class="l">Completed</span><span class="v">'+formatClockTime(j.completed_at)+'</span></div>'+
+        '<div class="ts"><span class="l">Duration</span><span class="v">'+(j.started_at ? formatDuration(j.started_at, j.completed_at) : "—")+'</span></div>'+
+      '</div>'+
+      errorHtml+
+      retryHtml+
+      '<p class="payload-label">Payload</p>'+
+      '<div class="payload-block">'+payloadHtml(j.payload)+'</div>';
+
+    var retryBtn = container.querySelector(".job-retry-btn");
+    if (retryBtn){
+      retryBtn.addEventListener("click", function(){
+        retryBtn.disabled = true;
+        retryBtn.textContent = "Retrying…";
+        apiRetryDlqJob(j.job_id).then(function(){
+          refreshAll();
+          if (onRetrySuccess) onRetrySuccess();
+        }).catch(function(err){
+          retryBtn.disabled = false;
+          retryBtn.innerHTML =
+            '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.3"/><path d="M21 3v6h-6"/></svg>Retry job';
+          var statusEl = container.querySelector(".job-retry-status");
+          if (statusEl){
+            statusEl.style.display = "block";
+            statusEl.textContent = err.message;
+          }
+        });
+      });
+    }
+  }
+
+  function createJobListView(opts){
+    // opts: { listEl, countEl, detailEl, limit }
+    var jobs = [];
+    var total = 0;
+    var selectedId = null;
+
+    function render(){
+      renderJobRowsInto(opts.listEl, opts.countEl, jobs, state.searchTerm.trim().toLowerCase(), selectedId, select);
+    }
+
+    function select(jobId){
+      selectedId = jobId;
+      Array.prototype.forEach.call(opts.listEl.querySelectorAll(".job-row"), function(row){
+        row.classList.toggle("selected", row.getAttribute("data-id") === jobId);
+      });
+      opts.detailEl.innerHTML = '<p class="empty-note">Loading job…</p>';
+      apiGetJob(jobId).then(function(job){
+        if (selectedId !== jobId) return; // a newer click already superseded this one
+        renderJobDetailInto(opts.detailEl, job, function(){ select(jobId); });
+      }).catch(function(err){
+        if (selectedId !== jobId) return;
+        opts.detailEl.innerHTML = '<p class="empty-note">Couldn’t load this job — ' + escapeHtml(err.message) + '</p>';
+      });
+    }
+
+    function showError(message){
+      opts.listEl.innerHTML = '<p class="empty-note">Couldn’t reach the server — ' + escapeHtml(message) + '. Retrying…</p>';
+      opts.countEl.textContent = "—";
+    }
+
+    function fetchJobs(){
+      return apiGetJobs({ limit: opts.limit, status: state.activeFilter === "all" ? null : state.activeFilter })
+        .then(function(data){
+          jobs = data.jobs;
+          total = data.total;
+          render();
+          if (opts.onData) opts.onData(data);
+          if (selectedId === null && data.jobs.length > 0){
+            select(data.jobs[0].job_id);
+          }
+        });
+    }
+
+    return { fetch: fetchJobs, render: render, showError: showError, getJobs: function(){ return jobs; }, getTotal: function(){ return total; } };
+  }
+
+  var dashboardJobsView = createJobListView({
+    listEl: document.getElementById("jobList"),
+    countEl: document.getElementById("jobCount"),
+    detailEl: document.getElementById("detailPanel"),
+    limit: 20
+  });
+
+  var jobsTabView = createJobListView({
+    listEl: document.getElementById("jobListFull"),
+    countEl: document.getElementById("jobCountFull"),
+    detailEl: document.getElementById("detailPanelJobs"),
+    limit: 100, // GET /jobs caps `limit` at 100 server-side — there is no
+                // pagination endpoint, so this is "as many as the API allows"
+    onData: function(data){
+      var subtitleEl = document.getElementById("jobsViewSubtitle");
+      if (!subtitleEl) return;
+      subtitleEl.textContent = data.total > data.jobs.length
+        ? "Showing " + data.jobs.length + " of " + data.total + " jobs for " + USER_ID + ", newest first."
+        : "Every job for " + USER_ID + ", newest first.";
+    }
+  });
+
+  /* -----------------------------------------------------------
+     RENDER: timeline
+     ----------------------------------------------------------- */
+  var timelineEl = document.getElementById("timelineList");
+
+  // GAP: there is no activity-log/events endpoint on the backend — only
+  // the WebSocket at /ws/{user_id} pushes live transitions, and it has no
+  // history/replay. This synthesizes a "today's activity" feed from real
+  // GET /jobs data instead: each job contributes a "submitted" event
+  // (created_at) and, once it has one, a "completed"/"failed" event
+  // (completed_at). It's real data reshaped, not a true system-wide
+  // event log — retries in between aren't visible here.
+  function buildTimelineFromJobs(jobs){
+    var events = [];
+    jobs.forEach(function(j){
+      events.push({
+        time: j.created_at,
+        status: "pending",
+        html: 'Job <b>'+shortId(j.job_id)+'</b> submitted &middot; '+j.type
+      });
+      if (j.completed_at){
+        if (j.status === "failed"){
+          events.push({
+            time: j.completed_at,
+            status: "failed",
+            html: 'Job <b>'+shortId(j.job_id)+'</b> failed &middot; '+escapeHtml(j.error_message || j.type)
+          });
+        } else {
+          events.push({
+            time: j.completed_at,
+            status: "completed",
+            html: 'Job <b>'+shortId(j.job_id)+'</b> completed &middot; '+j.type
+          });
+        }
+      }
+    });
+    events.sort(function(a, b){ return parseUtc(b.time) - parseUtc(a.time); });
+    return events.slice(0, 8);
+  }
+
+  function renderTimeline(events){
+    if (events.length === 0){
+      timelineEl.innerHTML = '<p class="empty-note">No activity yet today.</p>';
+      return;
+    }
+    timelineEl.innerHTML = events.map(function(t){
+      return (
+        '<div class="tl-item">'+
+          '<div class="tl-line"></div>'+
+          '<span class="tl-dot d-'+t.status+'">'+STATUS_ICON[t.status]+'</span>'+
+          '<div class="tl-body">'+
+            '<div class="tl-time">'+formatShortClock(t.time)+'</div>'+
+            '<div class="tl-text">'+t.html+'</div>'+
+          '</div>'+
+        '</div>'
+      );
+    }).join("");
+  }
+
+  /* -----------------------------------------------------------
+     RENDER: calendar — always opens on the current month in IST
+     (Asia/Kolkata, UTC+5:30), never the browser's local timezone.
+     Intl.DateTimeFormat with an explicit timeZone is the only reliable
+     way to get "today" in a specific zone — new Date() alone reflects
+     whatever timezone the browser/OS is set to, which could be anything.
+     ----------------------------------------------------------- */
+  var calGrid = document.getElementById("calGrid");
+  var dows = ["S","M","T","W","T","F","S"];
+  var MONTH_NAMES = [
+    "January","February","March","April","May","June",
+    "July","August","September","October","November","December"
+  ];
+
+  function getIstTodayParts(){
+    var parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric", month: "numeric", day: "numeric"
+    }).formatToParts(new Date());
+    var map = {};
+    parts.forEach(function(p){ if (p.type !== "literal") map[p.type] = parseInt(p.value, 10); });
+    return { year: map.year, month: map.month - 1, day: map.day }; // month 0-indexed, matching Date's convention
+  }
+
+  var istToday = getIstTodayParts();
+  // The currently-displayed month — starts on IST's current month, but
+  // the </> arrows can page it away from "today" without changing what
+  // getIstTodayParts() considers today (so the highlight stays correct
+  // if the user pages back to the current month).
+  var calView = { year: istToday.year, month: istToday.month };
+
+  function renderCalendar(){
+    document.getElementById("calMonthLabel").textContent =
+      MONTH_NAMES[calView.month] + " " + calView.year;
+
+    // Both timezone-independent calendar facts once (year, month) are
+    // fixed integers: the local-time Date constructor never touches the
+    // network/OS clock, it just does Gregorian-calendar arithmetic.
+    var firstWeekday = new Date(calView.year, calView.month, 1).getDay();
+    var daysInMonth = new Date(calView.year, calView.month + 1, 0).getDate();
+
+    var html = dows.map(function(d){ return '<div class="dow">'+d+'</div>'; }).join("");
+    for (var b = 0; b < firstWeekday; b++) html += '<div class="day blank">&nbsp;</div>';
+    for (var d = 1; d <= daysInMonth; d++){
+      var isToday = calView.year === istToday.year && calView.month === istToday.month && d === istToday.day;
+      html += '<div class="day'+(isToday ? ' today' : '')+'">'+d+'</div>';
+    }
+    calGrid.innerHTML = html;
+  }
+
+  document.getElementById("calPrevBtn").addEventListener("click", function(){
+    calView.month -= 1;
+    if (calView.month < 0){ calView.month = 11; calView.year -= 1; }
+    renderCalendar();
+  });
+  document.getElementById("calNextBtn").addEventListener("click", function(){
+    calView.month += 1;
+    if (calView.month > 11){ calView.month = 0; calView.year += 1; }
+    renderCalendar();
+  });
+
+  renderCalendar();
+
+  /* -----------------------------------------------------------
+     FILTER CHIPS + SEARCH
+     "All/Pending/Failed" map directly to GET /jobs?status=… (the API
+     supports it) — this re-fetches. The search box has no server-side
+     equivalent on any endpoint, so it filters client-side over whatever
+     page is already loaded (see renderJobRowsInto).
+     ----------------------------------------------------------- */
+  // Both the Dashboard's "Recent Jobs" and the "Jobs" tab read the same
+  // state.activeFilter/searchTerm — only the currently-active view's list
+  // needs an actual refetch/re-render when they change.
+  function activeJobListView(){
+    return currentRoute() === "jobs" ? jobsTabView : dashboardJobsView;
+  }
+
+  Array.prototype.forEach.call(document.querySelectorAll("#statusChips .chip"), function(chip){
+    chip.addEventListener("click", function(){
+      Array.prototype.forEach.call(document.querySelectorAll("#statusChips .chip"), function(c){ c.classList.remove("active"); });
+      chip.classList.add("active");
+      state.activeFilter = chip.getAttribute("data-filter");
+      var view = activeJobListView();
+      view.fetch().catch(function(err){
+        console.error("[relay] jobs fetch failed", err);
+        view.showError(err.message);
+      });
+    });
+  });
+  document.getElementById("searchInput").addEventListener("input", function(e){
+    state.searchTerm = e.target.value;
+    activeJobListView().render();
+  });
+
+  /* -----------------------------------------------------------
+     THROUGHPUT CHART (canvas, hover tooltip)
+     ----------------------------------------------------------- */
+  // Populated from GET /admin/queue-history — starts empty, filled by
+  // updateThroughput() below. Kept as a plain reassignable `var` (not
+  // const) since drawChart/pointXY/nearestIndex all close over it.
+  var THROUGHPUT = [];
+
+  // GET /admin/queue-history only returns minutes that had ≥1 job — no
+  // zero rows — so this rebuilds a continuous minute-by-minute series for
+  // the trailing 60 minutes, filling every silent minute with 0. Without
+  // this the chart would show misleading gaps instead of a flat line.
+  function buildContinuousHistory(points, windowMinutes){
+    windowMinutes = windowMinutes || 60;
+    var byMinute = {};
+    points.forEach(function(p){
+      var t = Math.floor(parseUtc(p.minute).getTime() / 60000) * 60000;
+      byMinute[t] = p;
+    });
+    var nowFloored = Math.floor(Date.now() / 60000) * 60000;
+    var result = [];
+    for (var i = windowMinutes; i >= 0; i--){
+      var t = nowFloored - i * 60000;
+      var existing = byMinute[t];
+      var iso = new Date(t).toISOString();
+      result.push({ t: formatShortClock(iso), v: existing ? existing.submitted : 0 });
+    }
+    return result;
+  }
+
+  function updateThroughput(points){
+    THROUGHPUT = buildContinuousHistory(points);
+    drawChart();
+    renderXAxis();
+  }
+
+  /* Render only 4 evenly-spaced x-axis labels, generated from the same
+     data the chart plots (rather than hand-typed HTML that can drift
+     out of sync) — with .chart-x's gap floor this can't overlap at any
+     card width. */
+  function renderXAxis(){
+    var el = document.getElementById("throughputXAxis");
+    if (!el) return;
+    if (THROUGHPUT.length === 0){ el.innerHTML = ""; return; }
+    var count = 4;
+    var lastIdx = THROUGHPUT.length - 1;
+    var html = "";
+    for (var i = 0; i < count; i++){
+      var idx = Math.round((i / (count - 1)) * lastIdx);
+      html += "<span>" + THROUGHPUT[idx].t + "</span>";
+    }
+    el.innerHTML = html;
+  }
+
+  var canvas = document.getElementById("throughputChart");
+  var ctx = canvas.getContext("2d");
+  var tooltip = document.getElementById("chartTooltip");
+  var dpr = window.devicePixelRatio || 1;
+  var cssW, cssH;
+
+  function sizeCanvas(){
+    var rect = canvas.getBoundingClientRect();
+    cssW = rect.width; cssH = rect.height;
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+  }
+
+  function pointXY(i, maxV){
+    var padX = 4, padTop = 8, padBottom = 6;
+    var x = padX + (i/(THROUGHPUT.length-1)) * (cssW - padX*2);
+    var innerH = cssH - padTop - padBottom;
+    var y = padTop + innerH - (THROUGHPUT[i].v/maxV) * innerH;
+    return [x,y];
+  }
+
+  function drawChart(hoverIdx){
+    if (!cssW || THROUGHPUT.length === 0) return;
+    var maxV = Math.max.apply(null, THROUGHPUT.map(function(p){return p.v;})) || 1;
+    maxV = maxV + 1;
+    ctx.clearRect(0,0,cssW,cssH);
+
+    // area fill
+    ctx.beginPath();
+    THROUGHPUT.forEach(function(_,i){
+      var xy = pointXY(i,maxV);
+      if (i===0) ctx.moveTo(xy[0],xy[1]); else ctx.lineTo(xy[0],xy[1]);
+    });
+    var last = pointXY(THROUGHPUT.length-1,maxV);
+    var first = pointXY(0,maxV);
+    ctx.lineTo(last[0], cssH-4);
+    ctx.lineTo(first[0], cssH-4);
+    ctx.closePath();
+    ctx.fillStyle = "rgba(20,20,20,0.10)";
+    ctx.fill();
+
+    // line
+    ctx.beginPath();
+    THROUGHPUT.forEach(function(_,i){
+      var xy = pointXY(i,maxV);
+      if (i===0) ctx.moveTo(xy[0],xy[1]); else ctx.lineTo(xy[0],xy[1]);
+    });
+    ctx.strokeStyle = "#141414";
+    ctx.lineWidth = 2.25;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.stroke();
+
+    // peak dot (always emphasized)
+    var peakIdx = 0;
+    THROUGHPUT.forEach(function(p,i){ if (p.v > THROUGHPUT[peakIdx].v) peakIdx = i; });
+    var peakXY = pointXY(peakIdx, maxV);
+    ctx.beginPath();
+    ctx.arc(peakXY[0], peakXY[1], 4.5, 0, Math.PI*2);
+    ctx.fillStyle = "#141414";
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(peakXY[0], peakXY[1], 7.5, 0, Math.PI*2);
+    ctx.strokeStyle = "#141414";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // hover dot
+    if (hoverIdx !== undefined && hoverIdx !== peakIdx){
+      var hxy = pointXY(hoverIdx, maxV);
+      ctx.beginPath();
+      ctx.arc(hxy[0], hxy[1], 4, 0, Math.PI*2);
+      ctx.fillStyle = "#141414";
+      ctx.fill();
+    }
+  }
+
+  function nearestIndex(mouseX){
+    var padX = 4;
+    var ratio = (mouseX - padX) / (cssW - padX*2);
+    var idx = Math.round(ratio * (THROUGHPUT.length-1));
+    return Math.max(0, Math.min(THROUGHPUT.length-1, idx));
+  }
+
+  canvas.addEventListener("mousemove", function(e){
+    if (THROUGHPUT.length === 0) return;
+    var rect = canvas.getBoundingClientRect();
+    var mx = e.clientX - rect.left;
+    var idx = nearestIndex(mx);
+    drawChart(idx);
+    var maxV = Math.max.apply(null, THROUGHPUT.map(function(p){return p.v;})) + 1;
+    var xy = pointXY(idx, maxV);
+    tooltip.textContent = THROUGHPUT[idx].t + " — " + THROUGHPUT[idx].v + " job" + (THROUGHPUT[idx].v===1?"":"s");
+    tooltip.style.left = (rect.left + xy[0]) + "px";
+    tooltip.style.top = (rect.top + xy[1]) + "px";
+    tooltip.classList.add("show");
+  });
+  canvas.addEventListener("mouseleave", function(){
+    drawChart();
+    tooltip.classList.remove("show");
+  });
+
+  function initChart(){
+    sizeCanvas();
+    drawChart();
+    renderXAxis();
+  }
+  window.addEventListener("resize", initChart);
+
+  /* -----------------------------------------------------------
+     STAT NUMBER COUNT-UP (skips entirely if reduced motion)
+     ----------------------------------------------------------- */
+  function animateCount(el, target, suffix){
+    if (reduceMotion){ el.textContent = target + (suffix||""); return; }
+    var start = performance.now(), dur = 650;
+    function tick(now){
+      var p = Math.min(1, (now-start)/dur);
+      var eased = 1 - Math.pow(1-p, 3);
+      el.textContent = Math.round(target*eased) + (suffix||"");
+      if (p < 1) requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  }
+
+  /* -----------------------------------------------------------
+     DERIVED STAT — GAP: no endpoint returns an average job duration
+     anywhere (AdminStatsResponse has no such field). Approximated
+     client-side from whatever jobs were in the last "recent" fetch
+     (lastRecentJobs) — a sampled figure, not a true backend-computed
+     last-hour average.
+     ----------------------------------------------------------- */
+  function computeAvgDuration(jobs){
+    var durations = [];
+    jobs.forEach(function(j){
+      if (j.started_at && j.completed_at){
+        var ms = parseUtc(j.completed_at).getTime() - parseUtc(j.started_at).getTime();
+        if (ms >= 0) durations.push(ms);
+      }
+    });
+    if (durations.length === 0) return "—";
+    var avgMs = durations.reduce(function(a,b){ return a+b; }, 0) / durations.length;
+    return avgMs < 1000 ? Math.round(avgMs) + "ms" : (avgMs/1000).toFixed(1) + "s";
+  }
+
+  function updateDlqAlert(count){
+    lastDlqCount = count;
+    var navItem = document.getElementById("dlqNavItem");
+    var badge = document.getElementById("dlqBadge");
+    if (!navItem || !badge) return;
+    badge.textContent = count;
+    var hasAlert = count > 0 && !navItem.classList.contains("active");
+    navItem.classList.toggle("has-alert", hasAlert);
+    badge.classList.toggle("alert", count > 0);
+  }
+
+  function updateGreeting(stats){
+    var subtitleEl = document.getElementById("dashboardGreetingSubtitle");
+    if (!subtitleEl) return;
+    var n = stats.jobs_last_hour;
+    var msg = n + (n === 1 ? " job" : " jobs") + " processed in the last hour";
+    msg += stats.dlq_count > 0
+      ? (", " + stats.dlq_count + (stats.dlq_count === 1 ? " needs" : " need") + " your attention in the dead letter queue.")
+      : ". Dead letter queue is empty.";
+    subtitleEl.textContent = msg;
+  }
+
+  function renderStats(stats, animate){
+    var queueDepthEl = document.querySelector(".bg-yellow .stat-value");
+    var activeEl = document.querySelector(".bg-peri .stat-value");
+    var byStatusNums = document.querySelectorAll(".bg-olive .status-row .num");
+    var miniNs = document.querySelectorAll(".bg-peri .stat-mini .n");
+    var byStatus = stats.jobs_by_status || {};
+    var avgDuration = computeAvgDuration(lastRecentJobs);
+
+    if (animate && !reduceMotion){
+      animateCount(queueDepthEl, stats.queue_depth);
+      animateCount(activeEl, stats.active_jobs);
+      animateCount(byStatusNums[0], byStatus.completed || 0);
+      animateCount(byStatusNums[1], byStatus.pending || 0);
+      animateCount(byStatusNums[2], byStatus.failed || 0);
+      animateCount(miniNs[0], stats.jobs_last_hour);
+    } else {
+      queueDepthEl.textContent = stats.queue_depth;
+      activeEl.textContent = stats.active_jobs;
+      byStatusNums[0].textContent = byStatus.completed || 0;
+      byStatusNums[1].textContent = byStatus.pending || 0;
+      byStatusNums[2].textContent = byStatus.failed || 0;
+      miniNs[0].textContent = stats.jobs_last_hour;
+    }
+    // Not a plain count, so it never goes through the count-up animation.
+    miniNs[1].textContent = avgDuration;
+
+    updateDlqAlert(stats.dlq_count);
+    updateGreeting(stats);
+  }
+
+  /* -----------------------------------------------------------
+     DEAD LETTER QUEUE VIEW — GET /admin/dlq, each row shows its own
+     error and a Retry button (POST /admin/dlq/{job_id}/retry). The badge
+     count comes from the SAME "SELECT COUNT(*) FROM dead_letter_queue"
+     query the list's `total` uses, so they can never disagree.
+     ----------------------------------------------------------- */
+  function createDlqView(opts){
+    // opts: { listEl, countEl }
+    function render(items){
+      if (items.length === 0){
+        opts.listEl.innerHTML = '<p class="empty-note">Dead letter queue is empty.</p>';
+        opts.countEl.textContent = "0 jobs";
+        return;
+      }
+      opts.countEl.textContent = items.length + (items.length === 1 ? " job" : " jobs");
+      opts.listEl.innerHTML = items.map(function(item){
+        var lastError = item.error_log && item.error_log.length
+          ? item.error_log[item.error_log.length - 1]
+          : "Unknown error";
+        return (
+          '<div class="dlq-row">'+
+            '<div class="dlq-row-head">'+
+              '<span class="job-icon '+TYPE_CLASS[item.type]+'">'+ICONS[item.type]+'</span>'+
+              '<span class="job-main">'+
+                '<span class="job-id">'+shortId(item.job_id)+'</span>'+
+                '<span class="job-type">'+TYPE_LABEL[item.type]+'</span>'+
+              '</span>'+
+              '<span class="job-duration" title="'+escapeHtml(item.failed_at)+'">'+formatRelativeTime(item.failed_at)+'</span>'+
+            '</div>'+
+            '<div class="error-box">'+
+              '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg>'+
+              '<span>'+escapeHtml(lastError)+'</span>'+
+            '</div>'+
+            '<button type="button" class="cta-pill dlq-retry-btn" data-job-id="'+item.job_id+'" style="width:100%;">'+
+              '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.3"/><path d="M21 3v6h-6"/></svg>'+
+              'Retry job'+
+            '</button>'+
+            '<p class="empty-note dlq-retry-status" style="display:none;padding:0;"></p>'+
+          '</div>'
+        );
+      }).join("");
+
+      Array.prototype.forEach.call(opts.listEl.querySelectorAll(".dlq-retry-btn"), function(btn){
+        btn.addEventListener("click", function(){
+          var jobId = btn.getAttribute("data-job-id");
+          btn.disabled = true;
+          btn.textContent = "Retrying…";
+          apiRetryDlqJob(jobId).then(function(){
+            refreshAll();
+            fetchDlq();
+          }).catch(function(err){
+            btn.disabled = false;
+            btn.innerHTML =
+              '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.3"/><path d="M21 3v6h-6"/></svg>Retry job';
+            var statusEl = btn.parentElement.querySelector(".dlq-retry-status");
+            if (statusEl){ statusEl.style.display = "block"; statusEl.textContent = err.message; }
+          });
+        });
+      });
+    }
+
+    function fetchDlq(){
+      return apiGetDlq({ limit: 50 }).then(function(data){
+        render(data.jobs);
+        updateDlqAlert(data.total);
+      });
+    }
+
+    return { fetch: fetchDlq };
+  }
+
+  var dlqView = createDlqView({
+    listEl: document.getElementById("dlqList"),
+    countEl: document.getElementById("dlqCount")
+  });
+
+  /* -----------------------------------------------------------
+     FETCH + POLL — page load, then every ~3s. Every fetch is wrapped so
+     a failure shows a small inline message instead of throwing (the
+     Recent Jobs panel is the most visible place to surface it; other
+     panels just keep showing their last-known-good values). The Jobs
+     tab and DLQ tab only fetch while they're the active route — no point
+     polling a hidden view — but the interval itself never stops, so
+     switching back always shows fresh data immediately.
+     ----------------------------------------------------------- */
+  function fetchRecentAll(){
+    return apiGetJobs({ limit: 15 }).then(function(data){
+      renderTimeline(buildTimelineFromJobs(data.jobs));
+      return data.jobs;
+    });
+  }
+
+  var lastRecentJobs = [];
+
+  function refreshAll(){
+    dashboardJobsView.fetch().catch(function(err){
+      console.error("[relay] jobs fetch failed", err);
+      dashboardJobsView.showError(err.message);
+    });
+
+    var route = currentRoute();
+    if (route === "jobs"){
+      jobsTabView.fetch().catch(function(err){
+        console.error("[relay] jobs tab fetch failed", err);
+        jobsTabView.showError(err.message);
+      });
+    }
+    if (route === "dlq"){
+      dlqView.fetch().catch(function(err){ console.error("[relay] dlq fetch failed", err); });
+    }
+
+    fetchRecentAll()
+      .then(function(jobs){
+        lastRecentJobs = jobs;
+        return apiGetStats();
+      })
+      .then(function(stats){
+        renderStats(stats, firstStatsLoad);
+        firstStatsLoad = false;
+      })
+      .catch(function(err){
+        console.error("[relay] stats/timeline refresh failed", err);
+      });
+
+    apiGetQueueHistory()
+      .then(function(data){ updateThroughput(data.points); })
+      .catch(function(err){ console.error("[relay] queue-history fetch failed", err); });
+  }
+
+  /* -----------------------------------------------------------
+     SUBMIT MODAL
+     ----------------------------------------------------------- */
+  var SUBMIT_FIELDS = {
+    send_email: [
+      { key:"to", label:"To", type:"email", placeholder:"someone@example.com" },
+      { key:"subject", label:"Subject", type:"text", placeholder:"Weekly report" },
+      { key:"body", label:"Body", type:"textarea", placeholder:"Plain-text message body" }
+    ],
+    process_csv: [
+      { key:"file_path", label:"File path", type:"text", placeholder:"uploads/data.csv" }
+    ],
+    resize_image: [
+      { key:"image_path", label:"Image path", type:"text", placeholder:"uploads/photo.jpg" },
+      { key:"width", label:"Width", type:"number", placeholder:"800" },
+      { key:"height", label:"Height", type:"number", placeholder:"600" }
+    ],
+    image_processor: [
+      { key:"image_path", label:"Image path", type:"text", placeholder:"uploads/photo.jpg" },
+      { key:"operations", label:"Operations (comma-separated: resize, compress, convert, thumbnail)", type:"text", placeholder:"resize" }
+    ],
+    data_pipeline: [
+      { key:"file_path", label:"File path", type:"text", placeholder:"uploads/sales.csv" },
+      { key:"operations", label:"Operations (comma-separated: validate, clean, transform, stats)", type:"text", placeholder:"clean,stats" }
+    ]
+  };
+
+  function buildPayload(type, values){
+    switch (type){
+      case "send_email":
+        return { to: values.to, subject: values.subject, body: values.body };
+      case "process_csv":
+        return { file_path: values.file_path };
+      case "resize_image":
+        return { image_path: values.image_path, sizes: [[Number(values.width) || 800, Number(values.height) || 600]] };
+      case "image_processor":
+        return {
+          image_path: values.image_path,
+          operations: (values.operations || "").split(",").map(function(s){ return s.trim(); }).filter(Boolean)
+        };
+      case "data_pipeline":
+        return {
+          file_path: values.file_path,
+          operations: (values.operations || "").split(",").map(function(s){ return s.trim(); }).filter(Boolean)
+        };
+      default:
+        return {};
+    }
+  }
+
+  // Shared by the quick-submit modal (rail CTA) AND the inline Submit tab —
+  // same fields, same validation, same POST /jobs call, just different DOM
+  // targets and a different "what happens after a successful submit".
+  function initSubmitForm(opts){
+    // opts: { chipsEl, fieldsEl, formEl, errorEl, btnEl, onSuccess }
+    var type = "send_email";
+
+    function renderFields(){
+      opts.fieldsEl.innerHTML = SUBMIT_FIELDS[type].map(function(f){
+        var tag = f.type === "textarea"
+          ? '<textarea name="'+f.key+'" placeholder="'+escapeHtml(f.placeholder||"")+'"></textarea>'
+          : '<input type="'+f.type+'" name="'+f.key+'" placeholder="'+escapeHtml(f.placeholder||"")+'">';
+        return '<div class="field"><label>'+escapeHtml(f.label)+'</label>'+tag+'</div>';
+      }).join("");
+    }
+
+    Array.prototype.forEach.call(opts.chipsEl.querySelectorAll(".chip"), function(chip){
+      chip.addEventListener("click", function(){
+        Array.prototype.forEach.call(opts.chipsEl.querySelectorAll(".chip"), function(c){ c.classList.remove("active"); });
+        chip.classList.add("active");
+        type = chip.getAttribute("data-type");
+        renderFields();
+      });
+    });
+
+    opts.formEl.addEventListener("submit", function(e){
+      e.preventDefault();
+      var values = {};
+      Array.prototype.forEach.call(opts.fieldsEl.querySelectorAll("input, textarea"), function(input){
+        values[input.name] = input.value.trim();
+      });
+
+      var missing = SUBMIT_FIELDS[type].some(function(f){ return f.type !== "number" && !values[f.key]; });
+      if (missing){
+        opts.errorEl.className = "empty-note";
+        opts.errorEl.textContent = "Fill in every field before submitting.";
+        opts.errorEl.style.display = "block";
+        return;
+      }
+
+      opts.btnEl.disabled = true;
+      opts.btnEl.textContent = "Submitting…";
+      opts.errorEl.style.display = "none";
+
+      apiSubmitJob({ user_id: USER_ID, type: type, payload: buildPayload(type, values) })
+        .then(function(response){
+          refreshAll();
+          if (opts.onSuccess) opts.onSuccess(response);
+        })
+        .catch(function(err){
+          opts.errorEl.className = "empty-note";
+          opts.errorEl.textContent = err.message;
+          opts.errorEl.style.display = "block";
+        })
+        .then(function(){
+          opts.btnEl.disabled = false;
+          opts.btnEl.textContent = "Submit job";
+        });
+    });
+
+    renderFields();
+
+    return {
+      reset: function(){
+        type = "send_email";
+        Array.prototype.forEach.call(opts.chipsEl.querySelectorAll(".chip"), function(c, i){ c.classList.toggle("active", i === 0); });
+        renderFields();
+        opts.errorEl.style.display = "none";
+        opts.formEl.reset();
+      }
+    };
+  }
+
+  var submitOverlay = document.getElementById("submitModalOverlay");
+  function closeSubmitModal(){ submitOverlay.hidden = true; }
+
+  var modalSubmitForm = initSubmitForm({
+    chipsEl: document.getElementById("submitTypeChips"),
+    fieldsEl: document.getElementById("submitFields"),
+    formEl: document.getElementById("submitForm"),
+    errorEl: document.getElementById("submitError"),
+    btnEl: document.getElementById("submitFormBtn"),
+    onSuccess: function(){ closeSubmitModal(); }
+  });
+
+  function openSubmitModal(){
+    modalSubmitForm.reset();
+    submitOverlay.hidden = false;
+    var firstInput = document.getElementById("submitFields").querySelector("input, textarea");
+    if (firstInput) firstInput.focus();
+  }
+
+  document.getElementById("openSubmitBtn").addEventListener("click", openSubmitModal);
+  document.getElementById("submitModalClose").addEventListener("click", closeSubmitModal);
+  submitOverlay.addEventListener("click", function(e){
+    if (e.target === submitOverlay) closeSubmitModal();
+  });
+  window.addEventListener("keydown", function(e){
+    if (e.key === "Escape" && !submitOverlay.hidden) closeSubmitModal();
+  });
+
+  var inlineSubmitForm = initSubmitForm({
+    chipsEl: document.getElementById("submitTypeChipsInline"),
+    fieldsEl: document.getElementById("submitFieldsInline"),
+    formEl: document.getElementById("submitFormInline"),
+    errorEl: document.getElementById("submitErrorInline"),
+    btnEl: document.getElementById("submitFormBtnInline"),
+    onSuccess: function(response){
+      var errorEl = document.getElementById("submitErrorInline");
+      inlineSubmitForm.reset();
+      errorEl.className = "empty-note field-success";
+      errorEl.textContent = "Job queued — " + response.job_id.slice(0, 8) + "… see it in Recent Jobs.";
+      errorEl.style.display = "block";
+    }
+  });
+
+  /* -----------------------------------------------------------
+     ROUTER — hash-based SPA navigation. No page reload, no server
+     round-trip for a route change: the URL hash is the only thing that
+     moves, so back/forward and a hard refresh all land on the same tab.
+     ----------------------------------------------------------- */
+  var ROUTES = ["dashboard", "jobs", "dlq", "submit", "statistics", "settings"];
+  var ROUTE_TITLES = {
+    dashboard: "Dashboard", jobs: "Jobs", dlq: "Dead Letter Queue", submit: "Submit",
+    statistics: "Statistics", settings: "Settings"
+  };
+  // Only these two have no backend support yet — everything else in
+  // ROUTES is fully wired to a real endpoint.
+  var PLACEHOLDER_TEXT = {
+    statistics: "Deeper charts and historical reporting are coming soon.",
+    settings: "Account and workspace settings are coming soon."
+  };
+
+  function currentRoute(){
+    var hash = (window.location.hash || "").replace(/^#/, "");
+    return ROUTES.indexOf(hash) !== -1 ? hash : "dashboard";
+  }
+
+  function renderRoute(){
+    var route = currentRoute();
+    document.title = "Relay — " + ROUTE_TITLES[route];
+
+    Array.prototype.forEach.call(document.querySelectorAll(".nav-item[data-route]"), function(item){
+      var isActive = item.getAttribute("data-route") === route;
+      item.classList.toggle("active", isActive);
+      item.setAttribute("aria-current", isActive ? "page" : "false");
+    });
+    // Re-run now that .active may have moved onto (or off of) the DLQ
+    // item — has-alert is suppressed while DLQ is the active tab.
+    updateDlqAlert(lastDlqCount);
+
+    var isPlaceholder = PLACEHOLDER_TEXT.hasOwnProperty(route);
+    Array.prototype.forEach.call(document.querySelectorAll(".view"), function(view){
+      var viewName = view.getAttribute("data-view");
+      view.hidden = !(viewName === route || (isPlaceholder && viewName === "placeholder"));
+    });
+
+    if (isPlaceholder){
+      document.getElementById("placeholderTitle").textContent = ROUTE_TITLES[route];
+      document.getElementById("placeholderText").textContent = PLACEHOLDER_TEXT[route];
+    }
+
+    // Lazy-load whatever the newly active tab needs — the Dashboard's own
+    // data is already kept fresh by the always-running poll below.
+    if (route === "jobs"){
+      jobsTabView.fetch().catch(function(err){
+        console.error("[relay] jobs tab fetch failed", err);
+        jobsTabView.showError(err.message);
+      });
+    }
+    if (route === "dlq"){
+      dlqView.fetch().catch(function(err){ console.error("[relay] dlq fetch failed", err); });
+    }
+    if (route === "dashboard"){
+      // The canvas was width:0/height:0 while its view was hidden (display:none) —
+      // re-measure and redraw now that it's visible again.
+      initChart();
+    }
+
+    window.scrollTo({ top: 0, behavior: reduceMotion ? "auto" : "smooth" });
+  }
+
+  window.addEventListener("hashchange", renderRoute);
+
+  /* -----------------------------------------------------------
+     INIT
+     ----------------------------------------------------------- */
+  document.getElementById("refreshBtn").addEventListener("click", refreshAll);
+
+  renderRoute(); // also runs initChart() when the initial route is "dashboard"
+  refreshAll();
+  setInterval(refreshAll, POLL_MS);
+
+})();
+</script>
