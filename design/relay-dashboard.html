@@ -1967,10 +1967,10 @@
       { key:"body", label:"Body", type:"textarea", placeholder:"Plain-text message body" }
     ],
     process_csv: [
-      { key:"file_path", label:"File path", type:"text", placeholder:"uploads/data.csv" }
+      { key:"file_path", label:"File path", type:"text", placeholder:"uploads/data.csv", default:"samples/sample.csv" }
     ],
     resize_image: [
-      { key:"image_path", label:"Image path", type:"text", placeholder:"uploads/photo.jpg" },
+      { key:"image_path", label:"Image path", type:"text", placeholder:"uploads/photo.jpg", default:"samples/sample.png" },
       { key:"width", label:"Width", type:"number", placeholder:"800" },
       { key:"height", label:"Height", type:"number", placeholder:"600" }
     ],
@@ -2016,9 +2016,15 @@
 
     function renderFields(){
       opts.fieldsEl.innerHTML = SUBMIT_FIELDS[type].map(function(f){
+        // `default` (unlike `placeholder`) is a real pre-filled value, not
+        // ghost text — lets a job type with a known-good demo input (e.g.
+        // process_csv -> samples/sample.csv, bundled into every deploy —
+        // see worker/job_handlers/csv_handler.py) submit successfully with
+        // zero typing, while fields with no sensible default (email
+        // recipient, subject) stay empty and required as before.
         var tag = f.type === "textarea"
-          ? '<textarea name="'+f.key+'" placeholder="'+escapeHtml(f.placeholder||"")+'"></textarea>'
-          : '<input type="'+f.type+'" name="'+f.key+'" placeholder="'+escapeHtml(f.placeholder||"")+'">';
+          ? '<textarea name="'+f.key+'" placeholder="'+escapeHtml(f.placeholder||"")+'">'+escapeHtml(f.default||"")+'</textarea>'
+          : '<input type="'+f.type+'" name="'+f.key+'" placeholder="'+escapeHtml(f.placeholder||"")+'" value="'+escapeHtml(f.default||"")+'">';
         return '<div class="field"><label>'+escapeHtml(f.label)+'</label>'+tag+'</div>';
       }).join("");
     }

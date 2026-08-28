@@ -36,6 +36,37 @@ import re
 
 import pandas as pd
 
+# Bundled demo data (samples/sample.csv at the repo root, copied into both
+# Docker images at /app/samples — see api/Dockerfile and worker/Dockerfile).
+# Relative, not "/app/samples/...", so this also resolves correctly when
+# the worker runs straight from the repo root without Docker.
+SAMPLE_CSV_PATH = "samples/sample.csv"
+
+
+def _looks_like_recoverable_path(path: str, sample_basename: str) -> bool:
+    """
+    True if `path` looks like it's really our OWN bundled sample, just
+    referenced from somewhere this container doesn't have — a stale local
+    dev path, or a Windows path from whatever machine originally submitted
+    the job. False for a genuinely unknown/bad filename.
+
+    WHY THIS DISTINCTION MATTERS: falling back to the sample for literally
+    ANY missing path would also swallow a deliberately bad path (e.g.
+    "missing.csv") used to demo the retry -> DLQ flow — that job would
+    complete via someone else's sample data as JOB ONLY OUTPUT, silently
+    hiding the failure it's supposed to demonstrate. Recovering only
+    recognizable "our sample, wrong location" paths keeps a genuine bad
+    path failing normally.
+    """
+    basename = os.path.basename(path.replace("\\", "/"))
+    if basename.lower() == sample_basename.lower():
+        return True
+    # Windows-style path: a drive letter ("C:\..." / "C:/...") or any
+    # backslash — neither occurs in a normal Linux container path.
+    if re.match(r"^[A-Za-z]:[\\/]", path) or "\\" in path:
+        return True
+    return False
+
 
 def handle_process_csv(payload: dict) -> dict:
     """
@@ -50,7 +81,8 @@ def handle_process_csv(payload: dict) -> dict:
                moments after the job was submitted.
 
     FLOW:
-      1. Verify the file exists — raise a clear error if not, so the
+      1. If the file doesn't exist, either recover via the bundled sample
+         (see _looks_like_recoverable_path) or raise a clear error, so the
          worker's retry/DLQ logic (worker/worker.py) has a meaningful
          error_message to record instead of a raw pandas traceback.
       2. Read the CSV into a DataFrame.
@@ -60,7 +92,10 @@ def handle_process_csv(payload: dict) -> dict:
          duplicated() behavior).
       5. Drop duplicates, keeping the first occurrence of each.
       6. Write the cleaned DataFrame to processed/cleaned_{filename}.
-      7. Return stats describing what was done.
+      7. Summarize amount/status columns, if present (the bundled sample's
+         subscriber-data shape) — logged so a completed job has a visible,
+         meaningful result beyond a bare row count.
+      8. Return stats describing what was done.
 
     RETURNS:
       {
@@ -69,15 +104,30 @@ def handle_process_csv(payload: dict) -> dict:
         "cleaned_rows": int,
         "columns": [str, ...],
         "output_file": str,
+        "summary": {"total_amount": float, "status_counts": dict} (only
+                    the keys whose source column exists),
+        "used_sample_fallback": bool,
       }
     """
     file_path = payload["file_path"]
+    used_sample_fallback = False
 
-    # Step 1: Fail fast with a clear message if the input file is missing,
-    # rather than letting pandas raise its own (less friendly) FileNotFoundError
-    # deep inside read_csv.
+    # Step 1: missing file — either recover via the bundled sample or fail
+    # with a clear message. See _looks_like_recoverable_path's docstring
+    # for why an arbitrary bad path (e.g. "missing.csv") must NOT recover:
+    # it needs to keep failing so the retry -> DLQ path stays demonstrable.
     if not os.path.exists(file_path):
-        raise FileNotFoundError(f"CSV file not found: {file_path}")
+        recoverable = _looks_like_recoverable_path(file_path, os.path.basename(SAMPLE_CSV_PATH))
+        if recoverable and os.path.exists(SAMPLE_CSV_PATH):
+            print(f"[csv_handler] '{file_path}' not found on this container — falling back to bundled sample: {SAMPLE_CSV_PATH}")
+            file_path = SAMPLE_CSV_PATH
+            used_sample_fallback = True
+        elif recoverable:
+            raise FileNotFoundError(
+                f"CSV file not found: {file_path}, and the bundled sample fallback ({SAMPLE_CSV_PATH}) is also missing"
+            )
+        else:
+            raise FileNotFoundError(f"CSV file not found: {file_path}")
 
     # Step 2: Read the CSV into memory. For Phase 1's scale (portfolio-
     # sized files, not multi-GB datasets) an in-memory read is simple and
@@ -112,7 +162,22 @@ def handle_process_csv(payload: dict) -> dict:
     # extra CSV column — the caller only wants the original columns back.
     cleaned_df.to_csv(output_file, index=False)
 
-    # Step 7: Return stats. columns as a plain list (not a pandas Index)
+    # Step 7: Domain-specific summary for subscriber-shaped CSVs (id, name,
+    # email, signup_date, plan, amount, status — the bundled sample's
+    # columns). Only computed when the relevant column actually exists, so
+    # an arbitrary CSV without them still processes fine, just without a
+    # summary. int()/float() casts are required, not cosmetic: pandas/numpy
+    # scalar types (int64, float64) aren't JSON-serializable, and this dict
+    # is later json.dumps()'d into Postgres's result column.
+    summary: dict = {}
+    if "amount" in df.columns:
+        summary["total_amount"] = round(float(pd.to_numeric(df["amount"], errors="coerce").sum()), 2)
+    if "status" in df.columns:
+        summary["status_counts"] = {str(k): int(v) for k, v in df["status"].value_counts().items()}
+    if summary:
+        print(f"[csv_handler] {file_path}: {original_rows} rows, summary={summary}")
+
+    # Step 8: Return stats. columns as a plain list (not a pandas Index)
     # so it serializes cleanly to JSON when stored in Postgres's `result`
     # JSONB column.
     return {
@@ -121,6 +186,8 @@ def handle_process_csv(payload: dict) -> dict:
         "cleaned_rows": cleaned_rows,
         "columns": list(df.columns),
         "output_file": output_file,
+        "summary": summary,
+        "used_sample_fallback": used_sample_fallback,
     }
 
 
