@@ -23,9 +23,24 @@ internal service-name DNS ("api", "postgres", "redis") only resolves
 INSIDE the Docker network, between containers. This script runs on the
 host, so it must use the port docker-compose published to the host
 (8000:8000 — see docker-compose.yml), exactly like a browser or curl
-would.
+would. Override with the API_BASE_URL env var to point at a different
+API — e.g. `API_BASE_URL=https://<your-app>.up.railway.app python
+scripts/seed_test_data.py`.
+
+CAVEAT ABOUT RUNNING THIS AGAINST A DEPLOYED API (e.g. Railway): the
+process_csv/resize_image jobs below submit a *file_path* the worker later
+opens on ITS OWN filesystem. Locally, docker-compose's bind mount makes
+"this host's ./uploads" and "the worker container's /app/uploads" the
+same files. A deployed worker (Railway or otherwise) has no such shared
+mount to this script's machine, so only the two send_email jobs below —
+which carry their payload inline, not a file path — will actually
+succeed against a remote API; the CSV/image jobs will enqueue but fail
+when the worker can't find the file. Use this script's file-based jobs
+for local docker-compose demos only, until file uploads move to shared/
+object storage.
 """
 
+import os
 import random
 import sys
 
@@ -33,7 +48,10 @@ import httpx
 import pandas as pd
 from PIL import Image
 
-API_BASE_URL = "http://localhost:8000"
+# Defaults to the docker-compose host-published port; override with
+# API_BASE_URL to point this at a deployed API (e.g. a Railway URL) —
+# though see the module docstring's file-path caveat before doing that.
+API_BASE_URL = os.getenv("API_BASE_URL", "http://localhost:8000")
 UPLOADS_DIR = "uploads"
 
 

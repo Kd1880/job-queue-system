@@ -25,16 +25,28 @@ CONNECTION POOLING:
 import json
 import os
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Optional
 
 import asyncpg
 
+# migrations/001_init.sql, resolved from this file's own location so it
+# works the same whether the app runs from the repo root (local/Docker) or
+# from wherever Railway's build puts the working directory.
+MIGRATIONS_PATH = Path(__file__).resolve().parent.parent / "migrations" / "001_init.sql"
+
 # Read once at import time. DATABASE_URL is injected via docker-compose's
-# env_file (see .env) — same value the worker uses, so both processes agree
-# on exactly which Postgres instance/database they're talking to.
+# env_file locally (see .env) or via Railway's Postgres plugin in
+# production — same variable name in both, so no code branches on
+# environment. asyncpg itself accepts both "postgres://" and
+# "postgresql://" schemes, but some Railway-provisioned URLs (and other
+# tools that only accept "postgresql://") do not, so we normalize it here
+# defensively rather than relying on that.
 DATABASE_URL = os.environ.get(
     "DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/jobqueue"
 )
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
 
 
 async def create_pool() -> asyncpg.Pool:
@@ -57,6 +69,24 @@ async def create_pool() -> asyncpg.Pool:
 async def close_pool(pool: asyncpg.Pool) -> None:
     """Gracefully close every connection in the pool on app shutdown."""
     await pool.close()
+
+
+async def run_migrations(pool: asyncpg.Pool) -> None:
+    """
+    Apply migrations/001_init.sql against whatever Postgres DATABASE_URL
+    points at, every time the app starts.
+
+    WHY THIS RUNS HERE (and not only via docker-compose's init-script bind
+    mount): that bind mount only works against the official postgres
+    Docker image — Railway's managed Postgres plugin never sees this repo,
+    so nothing would ever create the `jobs`/`dead_letter_queue` tables on
+    a fresh Railway database. Running the same SQL from app startup covers
+    both cases identically. The migration file uses CREATE TABLE/INDEX IF
+    NOT EXISTS specifically so re-running it on every boot (local dev's
+    hot-reload restarts included) is a safe no-op once the schema exists.
+    """
+    sql = MIGRATIONS_PATH.read_text()
+    await pool.execute(sql)
 
 
 async def insert_job(

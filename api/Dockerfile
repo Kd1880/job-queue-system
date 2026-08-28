@@ -53,4 +53,9 @@ EXPOSE 8000
 # started standalone (e.g. `docker run jobqueue-api`), which matters for a
 # production deployment where you would NOT want --reload (it costs
 # performance and watches the filesystem unnecessarily).
-CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+#
+# Shell form (not the usual exec-form JSON array) so $PORT is expanded by
+# the shell at container start: Railway injects PORT and expects the
+# process to bind to it; ${PORT:-8000} still falls back to 8000 for a
+# plain `docker run` where PORT isn't set.
+CMD uvicorn api.main:app --host 0.0.0.0 --port ${PORT:-8000}

@@ -132,6 +132,11 @@ services:
       # do this in a production image (which should be immutable).
       - ./api:/app/api
 
+      # GET /dashboard (api/main.py) serves this file straight off disk —
+      # mounted so the container sees edits without an image rebuild, same
+      # as api/ above.
+      - ./design:/app/design
+
       # Worker and API share a filesystem for uploaded files / processed
       # output (uploads/, processed/, resized/) since Phase 1 has no object
       # storage (S3) yet — a real multi-machine deployment would need

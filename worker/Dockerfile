@@ -28,8 +28,14 @@ RUN mkdir -p uploads processed resized
 # No EXPOSE here — the worker is not an HTTP server, it never listens on a
 # port. It only makes OUTBOUND connections to Redis and Postgres.
 
-# Runs the worker as a module (`python -m worker.worker`) rather than a
-# script (`python worker/worker.py`) so that the relative imports inside
-# worker/ (e.g. `from worker.job_handlers import ...`) resolve correctly —
-# module execution puts /app on sys.path as the package root.
-CMD ["python", "-m", "worker.worker"]
+# Runs the worker as a module (`python -m worker.worker_pool`) rather than
+# a script (`python worker/worker_pool.py`) so that the relative imports
+# inside worker/ (e.g. `from worker.job_handlers import ...`) resolve
+# correctly — module execution puts /app on sys.path as the package root.
+#
+# worker_pool (not the bare worker.worker loop) so a standalone image run
+# gets the same crash-recovery sweep, multi-process supervision, and
+# WORKER_COUNT scaling that docker-compose.yml's `command:` already uses —
+# this CMD is only a fallback for `docker run`/Railway when no command is
+# specified, and it should match production behavior, not lag behind it.
+CMD ["python", "-m", "worker.worker_pool"]

@@ -23,16 +23,23 @@ STARTUP/SHUTDOWN LIFECYCLE:
 """
 import asyncio
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
-from api.database import close_pool, create_pool
+from api.database import close_pool, create_pool, run_migrations
 from api.middleware.rate_limiter import RateLimitExceeded
 from api.redis_client import close_redis_client, create_redis_client
 from api.routes import admin, jobs
-from api.websocket_manager import manager 
+from api.websocket_manager import manager
+
+# repo_root/design/relay-dashboard.html — resolved from this file's own
+# location so it works the same whether uvicorn is started from the repo
+# root on the host or from /app inside the api container (see
+# docker-compose.yml's ./design bind mount for the container case).
+DASHBOARD_PATH = Path(__file__).resolve().parent.parent / "design" / "relay-dashboard.html"
 
 
 @asynccontextmanager
@@ -51,6 +58,7 @@ async def lifespan(app: FastAPI):
     # connection limit under any real load and pay TCP+auth handshake
     # latency on every single API call.
     app.state.db_pool = await create_pool()
+    await run_migrations(app.state.db_pool)
     app.state.redis_client = create_redis_client()
     app.state.pubsub_task=asyncio.create_task(
         manager.subscribe_to_redis(app.state.redis_client)
@@ -167,6 +175,17 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
 async def root() -> dict:
     """Trivial liveness check — lets you confirm the container is up with `curl localhost:8000/`."""
     return {"service": "job-queue-api", "status": "ok"}
+
+
+@app.get("/dashboard")
+async def dashboard() -> FileResponse:
+    """
+    Serves the Relay dashboard (design/relay-dashboard.html) same-origin
+    with the API, so its fetch() calls to /jobs, /admin/* need no CORS
+    configuration at all.
+    """
+    return FileResponse(DASHBOARD_PATH)
+
 
 @app.websocket("/ws/{user_id}")
 async def websocket_endpoint(websocket:WebSocket, user_id:str):

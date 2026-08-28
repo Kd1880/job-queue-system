@@ -54,6 +54,7 @@ from worker.utils import (
     create_redis_client,
     log_event,
     recover_stuck_jobs,
+    run_migrations,
 )
 
 # How many worker processes to run. Env-tunable so scaling the pool is a
@@ -131,6 +132,7 @@ async def _startup_recovery() -> None:
     pool = await create_db_pool()
     redis_client = create_redis_client()
     try:
+        await run_migrations(pool)
         recovered = await recover_stuck_jobs(pool, redis_client)
         log_event("STARTUP_RECOVERY_DONE", "-", extra=f"requeued={recovered}")
     finally:
