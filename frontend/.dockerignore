@@ -1,7 +1,0 @@
-# Keep the Docker build context tiny + never bake local junk into images.
-# node_modules is the big one: stage 1 runs its own npm ci — sending the
-# local (Windows!) node_modules into a Linux build would be slow AND wrong
-# (native binaries differ per OS).
-node_modules
-dist
-.env

@@ -21,6 +21,12 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy worker application source.
 COPY worker/ ./worker
 
+# worker/utils.py::run_migrations reads this file at startup (the worker
+# can boot before the web service on Railway and touches the `jobs` table
+# immediately) — must be baked into the image, not just bind-mounted
+# locally, or the container has nothing to read.
+COPY migrations/ ./migrations
+
 # Output directories written by the CSV/image handlers. See comment in
 # api/Dockerfile — persisted via docker-compose bind mounts in practice.
 RUN mkdir -p uploads processed resized
