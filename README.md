@@ -102,6 +102,7 @@ can immediately poll them.
 ```
 job-queue-system/
 ├── docker-compose.yml     # Boots postgres, redis, api, worker with one command
+├── docker-compose.otel.yml # Optional override: api telemetry -> SigNoz Cloud
 ├── .env                   # Shared connection strings / tunables for api + worker
 ├── requirements.txt       # Single dependency list shared by both images
 ├── api/                   # FastAPI HTTP server
@@ -122,7 +123,8 @@ job-queue-system/
 ├── migrations/
 │   └── 001_init.sql       # Postgres schema (jobs, dead_letter_queue)
 ├── scripts/
-│   └── seed_test_data.py  # Generates sample data + submits test jobs
+│   ├── seed_test_data.py  # Generates sample data + submits test jobs
+│   └── load_test.py       # 5 minutes of mixed traffic for observability
 └── tests/
     ├── test_api.py         # Payload validation + integration tests
     └── test_worker.py      # Job handler unit tests
@@ -184,6 +186,46 @@ server, no CORS configuration anywhere in the app.
 
 **With the stack running** (`docker-compose up`, see Quickstart above),
 open **http://localhost:8000/dashboard** — no separate step needed.
+
+## Observability (OpenTelemetry + SigNoz)
+
+`docker-compose.otel.yml` is an optional override that sends the API's
+traces and metrics to SigNoz Cloud (India region, `in2`). It uses
+OpenTelemetry auto-instrumentation, so there is no telemetry code in the
+app itself. What's instrumented, in the `api` service only (not the worker):
+
+- **FastAPI**: a trace and request metrics for each HTTP request
+- **asyncpg**: a span for each Postgres query
+- **Redis**: a span for each Redis command
+
+**1. Add your ingestion key to `.env`** (from SigNoz: Settings → Ingestion).
+`.env` is gitignored; never put the real key in a committed file.
+
+```bash
+OTEL_EXPORTER_OTLP_HEADERS=signoz-ingestion-key=<your-signoz-ingestion-key>
+```
+
+**2. Start the stack with the override:**
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.otel.yml up --build
+```
+
+The API shows up in SigNoz as `job-queue-api`. This mode runs without
+`--reload` (auto-instrumentation doesn't work with uvicorn's reloader) and
+raises `RATE_LIMIT_PER_MINUTE` to 1000 so the load test isn't throttled.
+
+**3. Generate traffic** from a second terminal (needs `httpx`, which is in
+`requirements.txt`):
+
+```bash
+python scripts/load_test.py
+```
+
+It runs for 5 minutes with a mix of successful requests and deliberate 404s
+and 422s, then prints a count of each status code. It never submits a valid
+`send_email` job, so no real emails are sent. Set `API_BASE_URL` to target
+a different host.
 
 ## Phase 1 scope
 

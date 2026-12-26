@@ -1,0 +1,40 @@
+# docker-compose.otel.yml
+# ------------------
+# PURPOSE: Optional override that turns on OpenTelemetry for the api
+#          service and sends its traces + metrics to SigNoz Cloud (India
+#          region, "in2"). docker-compose.yml is left untouched, so a plain
+#          `docker-compose up` still runs with no telemetry at all.
+#
+# HOW TO RUN (Compose merges the files left to right, so this one wins):
+#   docker compose -f docker-compose.yml -f docker-compose.otel.yml up --build
+#
+# BEFORE THE FIRST RUN: put your real SigNoz ingestion key in .env as
+# OTEL_EXPORTER_OTLP_HEADERS (see .env.example). The api service already
+# loads .env via env_file, so the key never needs to appear in this file.
+
+services:
+  api:
+    environment:
+      # The name this service appears under in SigNoz.
+      OTEL_SERVICE_NAME: job-queue-api
+      OTEL_RESOURCE_ATTRIBUTES: deployment.environment=local
+
+      # https + port 443. No protocol is set, so opentelemetry-distro's
+      # default (OTLP over gRPC) applies, which this endpoint accepts.
+      OTEL_EXPORTER_OTLP_ENDPOINT: https://ingest.in2.signoz.cloud:443
+      OTEL_TRACES_EXPORTER: otlp
+      OTEL_METRICS_EXPORTER: otlp
+      OTEL_LOGS_EXPORTER: none
+
+      # `environment` beats `env_file`, so this overrides the value in .env.
+      # Raised so scripts/load_test.py isn't mostly answered with 429s.
+      RATE_LIMIT_PER_MINUTE: "1000"
+
+    # opentelemetry-instrument patches FastAPI, asyncpg and Redis at process
+    # start, so no application code changes are needed.
+    #
+    # Deliberately NO --reload here (unlike docker-compose.yml):
+    # auto-instrumentation doesn't work with uvicorn's reloader, which runs
+    # the app in a separate child process. Restart the api container to pick
+    # up code changes while using this override.
+    command: opentelemetry-instrument uvicorn api.main:app --host 0.0.0.0 --port 8000
