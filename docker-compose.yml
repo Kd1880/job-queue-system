@@ -157,7 +157,7 @@ services:
     command: uvicorn api.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir /app/api
 
   # --------------------------------------------------------------------------
-  # WORKER: background process. BRPOPs jobs from Redis, executes them,
+  # WORKER: background process. Takes jobs from Redis (BLMOVE), executes them,
   # writes results back to Postgres. Runs independently of the API process
   # (a crash in the worker never takes down the HTTP server, and vice
   # versa) — this separation is the core idea of a job queue architecture.
@@ -198,7 +198,7 @@ services:
 
     # PHASE 2: worker_pool spawns WORKER_COUNT (default 3) independent
     # worker processes inside this one container, supervises them, and
-    # runs the crash-recovery sweep at startup. Layered resilience:
+    # requeues a dead worker's jobs. Layered resilience:
     # worker.py's try/except catches job errors -> worker_pool respawns
     # crashed processes -> Docker restarts the whole container.
     # (Single-worker mode is still available: python -m worker.worker)

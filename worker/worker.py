@@ -11,12 +11,14 @@ from worker.utils import (
     claim_job,
     create_db_pool,
     create_redis_client,
+    get_worker_id,
     log_event,
-    mark_processing,
     move_to_dlq,
     publish_status,
+    recover_worker,
+    release_job,
     requeue_job,
-    unmark_processing,
+    take_job,
     update_job_completed,
     update_job_failed,
     update_job_retry,
@@ -44,7 +46,6 @@ async def process_job(job_data: dict, pool, redis_client) -> None:
         return
 
 
-    await mark_processing(redis_client, job_id)
     log_event("STARTED", job_id, extra=f"type={job_data['type']}")
 
   
@@ -127,7 +128,7 @@ async def process_job(job_data: dict, pool, redis_client) -> None:
             job_data["retry_count"] = retry_count + 1
             job_data["error_history"] = error_history
 
-            # Postgres before Redis (same write-order rule as recover_stuck_jobs
+            # Postgres before Redis (same write-order rule as recover_worker
             # and the API's original insert): if this were reversed, another
             # worker could pop the requeued job and call claim_job() while the
             # row still shows the previous attempt's 'running' status, get
@@ -137,7 +138,7 @@ async def process_job(job_data: dict, pool, redis_client) -> None:
 
             await requeue_job(redis_client, job_data)
 
-            # Dashboard ko batao: attempt fail hua, retry hone wali hai
+            # Tell the dashboard this attempt failed and a retry is coming.
      
             await publish_status(
                 redis_client,
@@ -178,26 +179,13 @@ async def process_job(job_data: dict, pool, redis_client) -> None:
             )
 
 
-    finally:
-      
-        # STEP 4: REMOVE FROM THE IN-FLIGHT LEDGER — on EVERY exit path.
-        # success -> job is done; retry -> job is back ON the queue (the
-        # queue itself now guards it, not this ledger); DLQ -> job is
-        # permanently parked. In all three cases no worker is holding it
-        # anymore. `finally` (not a call at the end of each branch)
-        # guarantees even an unexpected exception in the bookkeeping above
-        # can't leave a phantom entry that recovery would later requeue.
-        # The ONLY way a job_id survives in jobs:processing is a genuine
-        # process death — exactly the signal recover_stuck_jobs() wants.
-      
-        await unmark_processing(redis_client, job_id)
-
 
 async def main() -> None:
     """
     The worker's entry point: set up connections, then loop forever
     pulling and processing jobs.
     """
+    worker_id = get_worker_id()
     log_event("WORKER_STARTING", "-")
 
     pool = await create_db_pool()
@@ -209,33 +197,51 @@ async def main() -> None:
       
         while True:
          
-            result = await redis_client.brpop(QUEUE_KEY, timeout=WORKER_TIMEOUT)
+            job_json = await take_job(redis_client, worker_id)
 
-            if result is None:
+            if job_json is None:
                 continue
-            _, job_json = result
 
-            
+            job_id = "unknown"
             try:
                 job_data = json.loads(job_json)
+                job_id = job_data["id"]
+                log_event("PICKED_UP", job_id, extra=f"type={job_data.get('type')}")
+                await process_job(job_data, pool, redis_client)
             except json.JSONDecodeError as exc:
                 log_event("MALFORMED_JOB_DROPPED", "-", extra=f"error={exc} raw={job_json!r}")
-                continue
-
-            job_id = job_data.get("id", "unknown")
-            log_event("PICKED_UP", job_id, extra=f"type={job_data.get('type')}")
-
-         
-         
-            try:
-                await process_job(job_data, pool, redis_client)
             except Exception as exc:
-                log_event("WORKER_LOOP_ERROR", job_id, extra=f"error={exc}")
+                log_event("WORKER_LOOP_ERROR", job_id, extra=f"error={exc!r}")
+            finally:
+                # Runs on EVERY exit path: completed, requeued for retry, in
+                # the DLQ, claim lost, or malformed. In each case this worker
+                # is no longer holding the job. An entry therefore outlives
+                # this line only if the PROCESS died, which is exactly what
+                # recover_worker() looks for.
+                await release_job(redis_client, worker_id, job_json)
     finally:
         
         await pool.close()
         await redis_client.aclose()
 
 
+async def run_solo() -> None:
+    """
+    `python -m worker.worker`: one worker with no supervisor.
+
+    Nobody else will recover this worker's list, so it does so itself before
+    taking new work. Pool workers skip this: worker_pool.py has already
+    recovered their list before spawning them.
+    """
+    pool = await create_db_pool()
+    redis_client = create_redis_client()
+    try:
+        await recover_worker(pool, redis_client, get_worker_id())
+    finally:
+        await pool.close()
+        await redis_client.aclose()
+    await main()
+
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(run_solo())

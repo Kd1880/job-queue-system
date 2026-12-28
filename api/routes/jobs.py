@@ -153,7 +153,7 @@ async def submit_job(
     }
 
     # Step 4: Push to Redis queue (fast handoff to the worker).
-    # LPUSH = Left Push, worker consumes via BRPOP (Right Pop) -> FIFO
+    # LPUSH = Left Push, worker takes from the right via BLMOVE -> FIFO
     # order (first submitted, first processed). See api/redis_client.py
     # for the full rationale and failure-mode discussion.
     await push_job(redis_client, json.dumps(job_data))

@@ -6,7 +6,7 @@ PURPOSE: Tests for the job handlers — the actual work each job type
          of the queue/database plumbing around them.
 
 WHY NO POSTGRES/REDIS HERE: worker/worker.py's main loop is thin
-orchestration glue (BRPOP -> call a handler -> write status) that is best
+orchestration glue (BLMOVE -> call a handler -> write status) that is best
 proven correct by the integration tests in tests/test_api.py (which
 exercise the full pipeline end-to-end through a live stack). This file
 instead unit-tests the handlers directly with real files on disk — no
