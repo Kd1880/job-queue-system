@@ -12,9 +12,9 @@ TWO KINDS OF TESTS IN THIS FILE:
 
 2. A small set of END-TO-END integration tests marked `@pytest.mark.integration`
    that hit a REAL running api service over HTTP (i.e. you must have
-   already run `docker-compose up`). These are skipped by default (see
-   pytest.ini) because they depend on external services being up — run
-   them explicitly with `pytest -m integration` after starting the stack.
+   already run `docker-compose up`). Run them with `pytest -m integration`,
+   and leave them out with `pytest -m "not integration"`. They submit
+   process_csv jobs, never send_email: a live worker sends real email.
    WHY BOTHER WITH BOTH: the validation tests catch regressions fast and
    in any environment; the integration tests are the only way to actually
    prove the full pipeline (API -> Postgres -> Redis -> back to API) is
@@ -137,8 +137,8 @@ class TestJobsEndpointsIntegration:
             f"{BASE_URL}/jobs",
             json={
                 "user_id": "test-user",
-                "type": "send_email",
-                "payload": {"to": "test@example.com", "subject": "Test", "body": "Hello"},
+                "type": "process_csv",
+                "payload": {"file_path": "samples/sample.csv"},
             },
             timeout=5,
         )
@@ -152,8 +152,8 @@ class TestJobsEndpointsIntegration:
             f"{BASE_URL}/jobs",
             json={
                 "user_id": "test-user",
-                "type": "send_email",
-                "payload": {"to": "test@example.com", "subject": "Test", "body": "Hello"},
+                "type": "process_csv",
+                "payload": {"file_path": "samples/sample.csv"},
             },
             timeout=5,
         )
