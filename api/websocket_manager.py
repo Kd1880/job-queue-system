@@ -43,5 +43,9 @@ class WebSocketManager:
       update =json.loads(message["data"])
 
       await self.send_to_user(update["user_id"],update)
-# SINGLE shared instance — do register banaye toh messages kho jayenge
+
+
+# SINGLE shared instance: the WebSocket endpoint and the Redis subscriber must
+# use the same one. A second instance would have its own empty connection list,
+# so messages sent through it would reach nobody.
 manager = WebSocketManager()

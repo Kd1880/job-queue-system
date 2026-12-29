@@ -9,17 +9,19 @@ WHY NO POSTGRES/REDIS HERE: worker/worker.py's main loop is thin
 orchestration glue (BLMOVE -> call a handler -> write status) that is best
 proven correct by the integration tests in tests/test_api.py (which
 exercise the full pipeline end-to-end through a live stack). This file
-instead unit-tests the handlers directly with real files on disk — no
-mocking needed, since pandas/Pillow/asyncio.sleep are all fast and
-deterministic for the small inputs used here.
+instead unit-tests the handlers directly: CSV and image handlers with real
+files on disk, the email handler with a fake SMTP server so that running
+the tests never sends mail.
 """
 
 import os
+import smtplib
 
 import pandas as pd
 import pytest
 from PIL import Image
 
+from worker.job_handlers import email_handler
 from worker.job_handlers.csv_handler import handle_process_csv
 from worker.job_handlers.email_handler import handle_send_email
 from worker.job_handlers.image_handler import handle_resize_image
@@ -102,21 +104,73 @@ class TestImageHandler:
 # EMAIL HANDLER TESTS
 # ============================================================================
 
+PAYLOAD = {"to": "someone@example.com", "subject": "Hi", "body": "Hello"}
+
+
+class FakeSMTP:
+    """
+    Stands in for smtplib.SMTP and records what the handler does, so these
+    tests can never send a real email, whatever credentials are in the
+    environment. `refuse_login` imitates Gmail rejecting the password.
+    """
+
+    calls: list = []
+    refuse_login = False
+
+    def __init__(self, host, port, timeout):
+        self.calls.append(("connect", host, port))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+    def starttls(self):
+        self.calls.append(("starttls",))
+
+    def login(self, user, password):
+        self.calls.append(("login", user, password))
+        if self.refuse_login:
+            raise smtplib.SMTPAuthenticationError(535, b"bad credentials")
+
+    def send_message(self, message):
+        self.calls.append(("send", message))
+
+
 class TestEmailHandler:
-    async def test_returns_expected_result_shape(self, monkeypatch):
-        # Patch asyncio.sleep so this test doesn't actually wait 1 real
-        # second — we're testing the handler's output shape, not timing.
-        import worker.job_handlers.email_handler as email_handler_module
+    @pytest.fixture(autouse=True)
+    def fake_smtp(self, monkeypatch):
+        """autouse: no test in this class can reach a real mail server."""
+        monkeypatch.setattr(FakeSMTP, "calls", [])
+        monkeypatch.setattr(email_handler.smtplib, "SMTP", FakeSMTP)
+        monkeypatch.setattr(email_handler, "EMAIL_USER", "sender@example.com")
+        monkeypatch.setattr(email_handler, "EMAIL_PASSWORD", "app-password")
+        return FakeSMTP
 
-        async def instant_sleep(_seconds):
-            return None
+    async def test_sends_message_and_returns_result(self, fake_smtp):
+        result = await handle_send_email({**PAYLOAD, "html_body": "<p>Hello</p>"})
 
-        monkeypatch.setattr(email_handler_module.asyncio, "sleep", instant_sleep)
+        # TLS must be on before the password is sent.
+        assert [call[0] for call in fake_smtp.calls] == ["connect", "starttls", "login", "send"]
+        message = fake_smtp.calls[-1][1]
+        assert message["To"] == "someone@example.com"
+        assert message["Subject"] == "Hi"
+        assert [part.get_content_type() for part in message.get_payload()] == ["text/plain", "text/html"]
 
-        result = await handle_send_email(
-            {"to": "someone@example.com", "subject": "Hi", "body": "Hello"}
-        )
-
+        assert result["sent"] is True
         assert result["to"] == "someone@example.com"
-        assert result["message_id"].startswith("mock-")
+        assert result["message_id"] in message["Message-ID"]
         assert "sent_at" in result
+
+    async def test_rejected_login_raises_clear_error(self, fake_smtp, monkeypatch):
+        monkeypatch.setattr(fake_smtp, "refuse_login", True)
+        with pytest.raises(ValueError, match="App Password"):
+            await handle_send_email(PAYLOAD)
+        assert "send" not in [call[0] for call in fake_smtp.calls]
+
+    async def test_missing_credentials_fail_before_connecting(self, fake_smtp, monkeypatch):
+        monkeypatch.setattr(email_handler, "EMAIL_PASSWORD", None)
+        with pytest.raises(ValueError, match="EMAIL_PASSWORD"):
+            await handle_send_email(PAYLOAD)
+        assert fake_smtp.calls == []
