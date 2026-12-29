@@ -5,12 +5,13 @@ PURPOSE: Tests for the crash-safe hand-off: take_job (BLMOVE), release_job
          (LREM) and recover_worker (LMOVE back onto the queue).
 
 Redis is fakeredis, which implements LMOVE/BLMOVE, so the real list commands
-run. Postgres is a small in-memory stand-in that understands only the two
-statements recover_worker sends. What this file can't prove is behavior when
+run. Postgres is a small in-memory stand-in (FakePool). What this file can't prove is behavior when
 a real process is killed; that needs a running stack.
 """
 
+import contextlib
 import json
+import re
 import uuid
 
 import fakeredis
@@ -18,6 +19,8 @@ import pytest
 
 from worker import worker as worker_module
 from worker.utils import (
+    CRASH_COUNT_KEY,
+    MAX_CRASHES,
     QUEUE_KEY,
     processing_key,
     recover_worker,
@@ -27,21 +30,53 @@ from worker.utils import (
 
 
 class FakePool:
-    """Holds {job_id: status} and applies recover_worker's two statements."""
+    """
+    Holds {job_id: status}, plus DLQ rows. Applies the statements the worker
+    and recover_worker send. `fail_on` makes the first statement containing
+    that text raise, as if Postgres went away at that moment.
+    """
 
-    def __init__(self, statuses=None):
+    def __init__(self, statuses=None, fail_on=None):
         self.statuses = dict(statuses or {})
+        self.dlq = []
+        self.fail_on = fail_on
 
-    async def fetchval(self, query, job_id):
-        assert query.startswith("SELECT status FROM jobs")
-        return self.statuses.get(job_id)
+    def _maybe_fail(self, query):
+        if self.fail_on and self.fail_on in query:
+            raise ConnectionError("postgres down")
 
-    async def execute(self, query, job_id):
-        # The guard is part of the contract: without it, recovery could
-        # overwrite a terminal status.
-        assert "SET status = 'pending'" in query and "status = 'running'" in query
-        if self.statuses.get(job_id) == "running":
-            self.statuses[job_id] = "pending"
+    # A pool and a connection offer the same query methods, so this object
+    # plays both. Rollback is not simulated.
+    @contextlib.asynccontextmanager
+    async def acquire(self):
+        yield self
+
+    @contextlib.asynccontextmanager
+    async def transaction(self):
+        yield
+
+    async def close(self):
+        pass
+
+    async def fetchrow(self, query, job_id):
+        self._maybe_fail(query)
+        status = self.statuses.get(job_id)
+        if "FOR UPDATE SKIP LOCKED" in query:  # claim_job
+            return {"id": job_id} if status == "pending" else None
+        if status is None:
+            return None
+        return {"status": status, "user_id": "u1", "type": "process_csv", "payload": "{}"}
+
+    async def execute(self, query, job_id, *args):
+        self._maybe_fail(query)
+        if "INSERT INTO dead_letter_queue" in query:
+            self.dlq.append((job_id, args[-1]))
+            return
+        new_status = re.search(r"SET status = '(\w+)'", query).group(1)
+        # Recovery's guard: only a 'running' row may be reset.
+        if "AND status = 'running'" in query and self.statuses.get(job_id) != "running":
+            return
+        self.statuses[job_id] = new_status
 
 
 def make_job(**extra):
@@ -134,15 +169,42 @@ async def test_recover_updates_postgres_before_redis(redis_client):
     job_id, job_json = make_job()
     await redis_client.lpush(processing_key("worker-1"), job_json)
 
-    class BrokenPool(FakePool):
-        async def execute(self, query, job_id):
-            raise ConnectionError("postgres down")
+    pool = FakePool({job_id: "running"}, fail_on="SET status = 'pending'")
 
-    with pytest.raises(ConnectionError):
-        await recover_worker(BrokenPool({job_id: "running"}), redis_client, "worker-1")
+    # Twice, as the supervisor would on its next ticks.
+    for _ in range(2):
+        with pytest.raises(ConnectionError):
+            await recover_worker(pool, redis_client, "worker-1")
 
     assert await redis_client.llen(QUEUE_KEY) == 0
     assert await redis_client.lrange(processing_key("worker-1"), 0, -1) == [job_json]
+    # One crash must not be counted once per recovery attempt.
+    assert await redis_client.hget(CRASH_COUNT_KEY, job_id) is None
+
+
+async def test_poison_job_goes_to_dlq_after_max_crashes(redis_client):
+    job_id, job_json = make_job(error_history=["earlier failure"])
+    pool = FakePool({job_id: "running"})
+
+    for crash in range(1, MAX_CRASHES):
+        await redis_client.lpush(processing_key("worker-1"), job_json)
+        assert await recover_worker(pool, redis_client, "worker-1") == 1
+        assert await redis_client.hget(CRASH_COUNT_KEY, job_id) == str(crash)
+        # Another worker takes it and dies too.
+        assert await redis_client.rpop(QUEUE_KEY) == job_json
+        pool.statuses[job_id] = "running"
+
+    await redis_client.lpush(processing_key("worker-1"), job_json)
+    assert await recover_worker(pool, redis_client, "worker-1") == 0
+
+    assert pool.statuses[job_id] == "failed"
+    [(dlq_id, error_log)] = pool.dlq
+    assert dlq_id == job_id
+    assert error_log[0] == "earlier failure" and "worker died" in error_log[1]
+    assert await redis_client.llen(QUEUE_KEY) == 0
+    assert await redis_client.llen(processing_key("worker-1")) == 0
+    # Cleared, so a manual retry from the DLQ starts from zero.
+    assert await redis_client.hget(CRASH_COUNT_KEY, job_id) is None
 
 
 class StopLoop(BaseException):
@@ -150,39 +212,113 @@ class StopLoop(BaseException):
     own error handling doesn't swallow it."""
 
 
-@pytest.mark.parametrize("raw", [make_job()[1], "{not json", "[]", "{}"])
-async def test_worker_loop_always_releases_the_job(redis_client, monkeypatch, raw):
-    """The processing list is emptied even when handling the job blows up."""
-    await redis_client.lpush(QUEUE_KEY, raw)
-    monkeypatch.setenv("WORKER_ID", "worker-1")
-    held_during_processing = []
+@pytest.fixture
+def run_worker(redis_client, monkeypatch):
+    """Run the real worker.main() on what is queued, until the queue is empty."""
 
-    async def exploding_process_job(job_data, pool, client):
-        held_during_processing.extend(await client.lrange(processing_key("worker-1"), 0, -1))
-        # What the retry path does; release must still match the original.
-        job_data["retry_count"] = 1
-        raise RuntimeError("boom")
+    async def run(pool, handler):
+        async def take_or_stop(client, worker_id):
+            if await client.llen(QUEUE_KEY) == 0:
+                raise StopLoop
+            return await take_job(client, worker_id, timeout=1)
 
-    async def take_one_then_stop(client, worker_id):
-        if await client.llen(QUEUE_KEY) == 0:
-            raise StopLoop
-        return await take_job(client, worker_id, timeout=1)
+        async def fake_create_pool():
+            return pool
 
-    class ClosablePool:
-        async def close(self):
+        async def no_sleep(seconds):
             pass
 
-    async def fake_create_pool():
-        return ClosablePool()
+        async def keep_open():
+            pass
 
-    monkeypatch.setattr(worker_module, "process_job", exploding_process_job)
-    monkeypatch.setattr(worker_module, "take_job", take_one_then_stop)
-    monkeypatch.setattr(worker_module, "create_db_pool", fake_create_pool)
-    monkeypatch.setattr(worker_module, "create_redis_client", lambda: redis_client)
+        monkeypatch.setenv("WORKER_ID", "worker-1")
+        monkeypatch.setitem(worker_module.JOB_HANDLERS, "process_csv", handler)
+        monkeypatch.setattr(worker_module, "take_job", take_or_stop)
+        monkeypatch.setattr(worker_module, "create_db_pool", fake_create_pool)
+        monkeypatch.setattr(worker_module, "create_redis_client", lambda: redis_client)
+        monkeypatch.setattr(worker_module.asyncio, "sleep", no_sleep)
+        # The test still needs the client after main() has closed it.
+        monkeypatch.setattr(redis_client, "aclose", keep_open)
+        try:
+            await worker_module.main()
+        finally:
+            monkeypatch.undo()
+
+    return run
+
+
+async def ok_handler(payload):
+    return {"ok": True}
+
+
+async def failing_handler(payload):
+    raise RuntimeError("boom")
+
+
+@pytest.mark.parametrize(
+    "fail_on, handler, row_status",
+    [
+        pytest.param("FOR UPDATE SKIP LOCKED", ok_handler, "pending", id="claim_job"),
+        pytest.param("SET status = 'pending'", failing_handler, "running", id="update_job_retry"),
+        pytest.param("SET status = 'completed'", ok_handler, "running", id="update_job_completed"),
+    ],
+)
+async def test_bookkeeping_error_exits_and_keeps_the_job(
+    redis_client, run_worker, capsys, fail_on, handler, row_status
+):
+    job_id, job_json = make_job()
+    await redis_client.lpush(QUEUE_KEY, job_json)
+    pool = FakePool({job_id: "pending"}, fail_on=fail_on)
+
+    with pytest.raises(SystemExit) as exit_info:
+        await run_worker(pool, handler)
+
+    assert exit_info.value.code == 1
+    assert "WORKER_FATAL" in capsys.readouterr().out
+    assert pool.statuses[job_id] == row_status
+    assert await redis_client.llen(QUEUE_KEY) == 0
+    assert await redis_client.lrange(processing_key("worker-1"), 0, -1) == [job_json]
+
+    # Once Postgres is back, the supervisor's recovery makes it runnable.
+    pool.fail_on = None
+    assert await recover_worker(pool, redis_client, "worker-1") == 1
+    assert pool.statuses[job_id] == "pending"
+    assert await redis_client.lrange(QUEUE_KEY, 0, -1) == [job_json]
+
+
+@pytest.mark.parametrize(
+    "start_status, handler, end_status, dlq_rows",
+    [
+        pytest.param("pending", ok_handler, "completed", 0, id="completed"),
+        pytest.param("completed", ok_handler, "completed", 0, id="claim-lost"),
+        # Fails, is requeued for each retry, then lands in the DLQ.
+        pytest.param("pending", failing_handler, "failed", 1, id="retries-then-dlq"),
+    ],
+)
+async def test_clean_outcome_releases_the_job(
+    redis_client, run_worker, start_status, handler, end_status, dlq_rows
+):
+    job_id, job_json = make_job()
+    await redis_client.lpush(QUEUE_KEY, job_json)
+    pool = FakePool({job_id: start_status})
 
     with pytest.raises(StopLoop):
-        await worker_module.main()
+        await run_worker(pool, handler)
 
-    if raw.startswith('{"id"'):
-        assert held_during_processing == [raw]
+    assert pool.statuses[job_id] == end_status
+    assert len(pool.dlq) == dlq_rows
+    assert await redis_client.llen(processing_key("worker-1")) == 0
+
+
+@pytest.mark.parametrize("raw", ["{not json", "[]", "{}", '{"id": "not-a-uuid"}'])
+async def test_malformed_job_is_released_and_worker_continues(redis_client, run_worker, raw):
+    job_id, good = make_job()
+    await redis_client.lpush(QUEUE_KEY, raw)
+    await redis_client.lpush(QUEUE_KEY, good)
+    pool = FakePool({job_id: "pending"})
+
+    with pytest.raises(StopLoop):
+        await run_worker(pool, ok_handler)
+
+    assert pool.statuses[job_id] == "completed"
     assert await redis_client.llen(processing_key("worker-1")) == 0

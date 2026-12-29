@@ -39,6 +39,12 @@ PROCESSING_KEY_PREFIX = "jobs:processing:"
 MAX_RETRIES = int(os.environ.get("MAX_RETRIES", "3"))
 WORKER_TIMEOUT = int(os.environ.get("WORKER_TIMEOUT", "5"))
 
+# Redis HASH {job_id: how many workers died while holding this job}.
+CRASH_COUNT_KEY = "jobs:crash_count"
+
+# A job whose worker has died this many times goes to the DLQ.
+MAX_CRASHES = int(os.environ.get("MAX_CRASHES", "3"))
+
 
 async def create_db_pool() -> asyncpg.Pool:
    
@@ -235,6 +241,26 @@ async def move_to_dlq(
     )
 
 
+async def dead_letter_job(
+    pool: asyncpg.Pool,
+    job_id: str,
+    job_type: str,
+    payload: dict,
+    error_log: list[str],
+) -> None:
+    """
+    Give up on a job: add the DLQ record and mark it 'failed', atomically.
+
+    WHY ONE TRANSACTION: if we died between the two writes, the job would be
+    in the DLQ while its row still said 'running'. Recovery would run it
+    again, and it would end up in the DLQ twice.
+    """
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await move_to_dlq(conn, job_id, job_type, payload, error_log)
+            await update_job_failed(conn, job_id, error_log[-1])
+
+
 async def requeue_job(redis_client: redis.Redis, job_data: dict) -> None:
     """
     Push a job that failed (but has retries remaining) back onto the
@@ -312,6 +338,27 @@ async def take_job(
     )
 
 
+def parse_job(job_json: str) -> dict:
+    """
+    Decode a queue entry. Raises ValueError if it can never be processed:
+    not JSON, not an object, or without a valid UUID in "id" (Postgres would
+    reject the id, and no row could match it).
+    """
+    job_data = json.loads(job_json)  # JSONDecodeError is a ValueError
+    if not isinstance(job_data, dict):
+        raise ValueError("job is not a JSON object")
+    uuid.UUID(str(job_data.get("id")))
+    return job_data
+
+
+async def clear_crash_count(redis_client: redis.Redis, job_id: str) -> None:
+    """
+    Forget a job's crashes once it is completed or in the DLQ. Keeps the hash
+    from growing forever, and gives a manual DLQ retry a fresh start.
+    """
+    await redis_client.hdel(CRASH_COUNT_KEY, job_id)
+
+
 async def release_job(redis_client: redis.Redis, worker_id: str, job_json: str) -> None:
     """
     Remove a job from this worker's processing list once we're done with it.
@@ -326,7 +373,7 @@ async def release_job(redis_client: redis.Redis, worker_id: str, job_json: str) 
 async def recover_worker(pool: asyncpg.Pool, redis_client: redis.Redis, worker_id: str) -> int:
     """
     Put a DEAD worker's in-flight jobs back on the queue. Returns how many
-    were requeued.
+    were requeued (not counting those sent to the DLQ).
 
     Only call this while `worker_id` is not running: at pool startup, or
     after the supervisor has seen the process die and before it respawns it.
@@ -339,6 +386,17 @@ async def recover_worker(pool: asyncpg.Pool, redis_client: redis.Redis, worker_i
       'completed' / 'failed' -> died after finishing but before LREM. The
           work is done; requeueing would repeat its side effects. Drop it.
       no such row / malformed JSON -> nothing can run it. Log and drop.
+
+    POISON JOBS: a job that kills its worker (segfault, out of memory) never
+    reaches the retry path, so MAX_RETRIES can't stop it. Requeueing it
+    without a limit would crash one worker after another forever. We count
+    the crashes per job and move it to the DLQ at MAX_CRASHES.
+    This counter is essential because worker.main() exits on ANY bookkeeping
+    error: a deterministic one (say, a result Postgres always rejects) would
+    otherwise be an endless crash -> recover -> crash loop.
+    The count includes innocent interruptions such as a restart mid-job. We
+    accept that: we can't tell them apart, completing the job resets the
+    count, and a job in the DLQ can still be retried by hand.
 
     AT-LEAST-ONCE, NOT EXACTLY-ONCE: if the worker died between sending an
     email and update_job_completed(), the row still says 'running', so the
@@ -353,9 +411,8 @@ async def recover_worker(pool: asyncpg.Pool, redis_client: redis.Redis, worker_i
     # yet handled are still in the list for the next attempt.
     while (job_json := await redis_client.lindex(key, -1)) is not None:
         try:
-            # uuid.UUID() also rejects ids Postgres would refuse to compare.
-            job_id = str(uuid.UUID(json.loads(job_json)["id"]))
-        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            job_data = parse_job(job_json)
+        except ValueError as exc:
             log_event(
                 "MALFORMED_JOB_DROPPED", "-",
                 extra=f"owner={worker_id} error={exc!r} raw={job_json!r}",
@@ -363,14 +420,45 @@ async def recover_worker(pool: asyncpg.Pool, redis_client: redis.Redis, worker_i
             await redis_client.lrem(key, -1, job_json)
             continue
 
-        status = await pool.fetchval("SELECT status FROM jobs WHERE id = $1", job_id)
+        job_id = job_data["id"]
+        row = await pool.fetchrow(
+            "SELECT status, user_id, type, payload FROM jobs WHERE id = $1", job_id
+        )
+        status = row["status"] if row else None
 
         if status not in ("running", "pending"):
             log_event(
                 "STALE_PROCESSING_ENTRY", job_id,
                 extra=f"owner={worker_id} status={status}, dropped",
             )
+            await clear_crash_count(redis_client, job_id)
             await redis_client.lrem(key, -1, job_json)
+            continue
+
+        # Read the count now but store it only together with the list change
+        # below. If Postgres fails in between, the supervisor calls us again,
+        # and the same crash must not be counted twice.
+        crashes = int(await redis_client.hget(CRASH_COUNT_KEY, job_id) or 0) + 1
+
+        if crashes >= MAX_CRASHES:
+            error = f"worker died {crashes} times while holding this job (MAX_CRASHES={MAX_CRASHES})"
+            await dead_letter_job(
+                pool, job_id, row["type"], json.loads(row["payload"]),
+                job_data.get("error_history", []) + [error],
+            )
+            # Postgres first here too: if we die now, the next recovery sees
+            # 'failed' and just drops the entry.
+            await clear_crash_count(redis_client, job_id)
+            await redis_client.lrem(key, -1, job_json)
+            log_event("POISON_JOB_TO_DLQ", job_id, extra=f"owner={worker_id} crashes={crashes}")
+            await publish_status(
+                redis_client,
+                job_id=job_id,
+                user_id=row["user_id"],
+                status="dead",
+                job_type=row["type"],
+                error=error,
+            )
             continue
 
         # ORDER MATTERS: Postgres FIRST, then Redis.
@@ -385,11 +473,18 @@ async def recover_worker(pool: asyncpg.Pool, redis_client: redis.Redis, worker_i
             job_id,
         )
 
-        # LMOVE is atomic for the same reason as BLMOVE in take_job().
+        # LMOVE is atomic for the same reason as BLMOVE in take_job(), and
+        # MULTI/EXEC makes the count and the move happen together or not at all.
         # It goes to the LEFT (back of the line) so that a job which kills
         # its worker every time can't jump ahead of all the healthy ones.
-        await redis_client.lmove(key, QUEUE_KEY, src="RIGHT", dest="LEFT")
-        log_event("RECOVERED_JOB", job_id, extra=f"owner={worker_id} was={status}, requeued")
+        async with redis_client.pipeline(transaction=True) as pipe:
+            pipe.hset(CRASH_COUNT_KEY, job_id, crashes)
+            pipe.lmove(key, QUEUE_KEY, src="RIGHT", dest="LEFT")
+            await pipe.execute()
+        log_event(
+            "RECOVERED_JOB", job_id,
+            extra=f"owner={worker_id} was={status} crashes={crashes}/{MAX_CRASHES}, requeued",
+        )
         recovered += 1
 
     return recovered

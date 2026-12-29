@@ -1,0 +1,10 @@
+# requirements-dev.txt
+# ------------------
+# PURPOSE: What you need to run the tests, on top of the runtime
+#          dependencies. The Docker images install only requirements.txt, so
+#          nothing listed here ships to production.
+
+-r requirements.txt
+
+# In-memory Redis for tests/test_recovery.py (supports LMOVE/BLMOVE).
+fakeredis==2.23.5
