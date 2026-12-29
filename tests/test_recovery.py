@@ -16,6 +16,7 @@ import uuid
 
 import fakeredis
 import pytest
+from redis.asyncio.client import Pipeline
 
 from worker import worker as worker_module
 from worker.utils import (
@@ -25,6 +26,7 @@ from worker.utils import (
     processing_key,
     recover_worker,
     release_job,
+    requeue_job,
     take_job,
 )
 
@@ -205,6 +207,38 @@ async def test_poison_job_goes_to_dlq_after_max_crashes(redis_client):
     assert await redis_client.llen(processing_key("worker-1")) == 0
     # Cleared, so a manual retry from the DLQ starts from zero.
     assert await redis_client.hget(CRASH_COUNT_KEY, job_id) is None
+
+
+async def test_requeue_swaps_the_original_for_the_retry(redis_client, monkeypatch):
+    monkeypatch.setenv("WORKER_ID", "worker-1")
+    _, original = make_job(retry_count=0)
+    await redis_client.lpush(processing_key("worker-1"), original)
+    retry = {**json.loads(original), "retry_count": 1}
+
+    await requeue_job(redis_client, retry, original)
+
+    assert await redis_client.lrange(QUEUE_KEY, 0, -1) == [json.dumps(retry)]
+    assert await redis_client.llen(processing_key("worker-1")) == 0
+
+
+async def test_requeue_is_all_or_nothing(redis_client, monkeypatch):
+    """
+    Dying before EXEC must leave only the original, never both copies: two
+    copies could run at the same time after recovery.
+    """
+    monkeypatch.setenv("WORKER_ID", "worker-1")
+    _, original = make_job(retry_count=0)
+    await redis_client.lpush(processing_key("worker-1"), original)
+
+    async def die(self, raise_on_error=True):
+        raise ConnectionError("died before EXEC")
+
+    monkeypatch.setattr(Pipeline, "execute", die)
+    with pytest.raises(ConnectionError):
+        await requeue_job(redis_client, {**json.loads(original), "retry_count": 1}, original)
+
+    assert await redis_client.llen(QUEUE_KEY) == 0
+    assert await redis_client.lrange(processing_key("worker-1"), 0, -1) == [original]
 
 
 class StopLoop(BaseException):

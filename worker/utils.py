@@ -4,7 +4,7 @@ import os
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 import asyncpg
 import redis.asyncio as redis
@@ -102,36 +102,6 @@ def log_event(event: str, job_id: str, extra: str = "") -> None:
     timestamp = datetime.now(timezone.utc).isoformat()
     suffix = f" {extra}" if extra else ""
     print(f"[{timestamp}] [{worker_id}] {event} job_id={job_id}{suffix}", flush=True)
-
-
-async def get_job(pool: asyncpg.Pool, job_id: str) -> Optional[asyncpg.Record]:
-    """
-    Fetch a job's current status by primary key.
-
-    WHY THE WORKER NEEDS THIS (IDEMPOTENCY): between a job being LPUSHed
-    and picked up, it's possible (in Phase 2, with multiple workers; even in
-    Phase 1, if a job was manually re-pushed) for the SAME job_id to be
-    read from the queue more than once. Before doing any work, the worker
-    checks: has this job already been completed, or is it already running
-    (picked up by a concurrent worker)? If so, skip it — this makes job
-    execution idempotent instead of risking double-sending an email or
-    double-processing a CSV.
-
-    Primary-key lookup — O(1) via Postgres's automatic PK index.
-    """
-    return await pool.fetchrow(
-        "SELECT id, status, retry_count FROM jobs WHERE id = $1",
-        job_id,
-    )
-
-
-async def update_job_running(pool: asyncpg.Pool, job_id: str) -> None:
-
-    await pool.execute(
-        "UPDATE jobs SET status = 'running', started_at = $2 WHERE id = $1",
-        job_id,
-        datetime.now(timezone.utc).replace(tzinfo=None),
-    )
 
 
 async def update_job_completed(pool: asyncpg.Pool, job_id: str, result: dict) -> None:
@@ -261,7 +231,7 @@ async def dead_letter_job(
             await update_job_failed(conn, job_id, error_log[-1])
 
 
-async def requeue_job(redis_client: redis.Redis, job_data: dict) -> None:
+async def requeue_job(redis_client: redis.Redis, job_data: dict, job_json: str) -> None:
     """
     Push a job that failed (but has retries remaining) back onto the
     queue for another attempt.
@@ -269,11 +239,19 @@ async def requeue_job(redis_client: redis.Redis, job_data: dict) -> None:
     LPUSH = Left Push, same operation the API uses for brand-new job
     submissions (see api/redis_client.py::push_job). Using the same
     LPUSH/BLMOVE pair means retried jobs re-enter the exact same FIFO queue
-    as new jobs — they don't jump ahead of jobs submitted before them,
-    keeping worker behavior simple and predictable (no separate
-    "priority" or "retry" queue to reason about in Phase 1).
+    as new jobs — they don't jump ahead of jobs submitted before them.
+
+    WHY LPUSH AND LREM IN ONE MULTI/EXEC: `job_json` is this job's entry in
+    our processing list. As two separate steps, dying in between would leave
+    both the retry on the queue and the original in our list. Another worker
+    could already be running the retry when recover_worker() resets the row
+    to 'pending' and requeues the original: the same job running twice at
+    the same time. Done atomically, exactly one copy exists at any moment.
     """
-    await redis_client.lpush(QUEUE_KEY, json.dumps(job_data))
+    async with redis_client.pipeline(transaction=True) as pipe:
+        pipe.lpush(QUEUE_KEY, json.dumps(job_data))
+        pipe.lrem(processing_key(get_worker_id()), 1, job_json)
+        await pipe.execute()
 
 
 # ============================================================================
@@ -304,8 +282,7 @@ async def claim_job(pool: asyncpg.Pool, job_id: str) -> bool:
 
             # We hold the row lock — nobody else can claim between the
             # SELECT above and this UPDATE. Flip to 'running' and stamp
-            # started_at (same write Phase 1's update_job_running did,
-            # now protected by the lock).
+            # started_at while still protected by the lock.
             await conn.execute(
                 "UPDATE jobs SET status = 'running', started_at = $2 WHERE id = $1",
                 job_id,
