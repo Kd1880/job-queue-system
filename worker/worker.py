@@ -36,7 +36,7 @@ async def execute_job(job_data: dict):
         return await asyncio.to_thread(handler, job_data["payload"])
 
 
-async def process_job(job_data: dict, pool, redis_client) -> None:
+async def process_job(job_data: dict, job_json: str, pool, redis_client) -> None:
     
     job_id = job_data["id"]
 
@@ -67,7 +67,7 @@ async def process_job(job_data: dict, pool, redis_client) -> None:
     try:
         result = await execute_job(job_data)
     except Exception as exc:
-        await handle_failed_attempt(job_data, exc, pool, redis_client)
+        await handle_failed_attempt(job_data, job_json, exc, pool, redis_client)
         return
 
     await update_job_completed(pool, job_id, result)
@@ -84,7 +84,9 @@ async def process_job(job_data: dict, pool, redis_client) -> None:
     )
 
 
-async def handle_failed_attempt(job_data: dict, exc: Exception, pool, redis_client) -> None:
+async def handle_failed_attempt(
+    job_data: dict, job_json: str, exc: Exception, pool, redis_client
+) -> None:
     """The handler raised: schedule a retry, or give up and use the DLQ."""
     job_id = job_data["id"]
     error_message = str(exc)
@@ -142,9 +144,8 @@ async def handle_failed_attempt(job_data: dict, exc: Exception, pool, redis_clie
         await update_job_retry(pool, job_id, retry_count + 1, error_message)
 
         # Tell the dashboard this attempt failed and a retry is coming.
-        # Published BEFORE the requeue so that nothing except release_job()
-        # runs after it. If publishing failed after the requeue, recovery
-        # would requeue the original as well and the job would be queued twice.
+        # Published BEFORE the requeue: once the job is back on the queue,
+        # another worker may start it, and its "running" must come after this.
         await publish_status(
             redis_client,
             job_id=job_id,
@@ -155,7 +156,7 @@ async def handle_failed_attempt(job_data: dict, exc: Exception, pool, redis_clie
             retry_count=retry_count+1,
         )
 
-        await requeue_job(redis_client, job_data)
+        await requeue_job(redis_client, job_data, job_json)
 
     else:
 
@@ -228,11 +229,12 @@ async def main() -> None:
             # WHY EXIT instead of carrying on: recovery only runs for a dead
             # worker. A live one would hold the entry until the next restart.
             try:
-                await process_job(job_data, pool, redis_client)
+                await process_job(job_data, job_json, pool, redis_client)
             except Exception as exc:
                 log_event("WORKER_FATAL", job_id, extra=f"error={exc!r}, job kept for recovery")
                 raise SystemExit(1) from exc
 
+            # A no-op after a retry: requeue_job() already removed the entry.
             await release_job(redis_client, worker_id, job_json)
     finally:
         await close_connections(pool, redis_client)
@@ -258,7 +260,8 @@ async def run_solo() -> None:
     `python -m worker.worker`: one worker with no supervisor.
 
     Nobody else will recover this worker's list, so it does so itself before
-    taking new work. After a WORKER_FATAL exit, that means on the next start. Pool workers skip this: worker_pool.py has already
+    taking new work. After a WORKER_FATAL exit, that means on
+    the next start. Pool workers skip this: worker_pool.py has already
     recovered their list before spawning them.
     """
     pool = await create_db_pool()
