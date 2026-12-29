@@ -1,10 +1,16 @@
 # requirements-dev.txt
 # ------------------
-# PURPOSE: What you need to run the tests, on top of the runtime
+# PURPOSE: What you need to run the tests and scripts, on top of the runtime
 #          dependencies. The Docker images install only requirements.txt, so
 #          nothing listed here ships to production.
 
 -r requirements.txt
 
+pytest==8.2.0
+pytest-asyncio==0.23.6
+# HTTP client for the integration tests and the seed/traffic scripts.
+httpx==0.27.0
 # In-memory Redis for tests/test_recovery.py (supports LMOVE/BLMOVE).
 fakeredis==2.23.5
+# Async HTTP client for scripts/benchmark.py and scripts/crash_test.py.
+aiohttp

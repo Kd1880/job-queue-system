@@ -2,8 +2,8 @@
 scripts/seed_test_data.py
 ------------------
 PURPOSE: A one-shot script for manually exercising the running system.
-         Generates sample input files, submits a mix of all three job
-         types through the real HTTP API, and prints the resulting job
+         Generates sample input files, submits a mix of the four
+         file-based job types through the real HTTP API, and prints the resulting job
          IDs so you can immediately poll GET /jobs/{id} and watch each one
          move from pending -> running -> completed.
 
@@ -27,17 +27,15 @@ would. Override with the API_BASE_URL env var to point at a different
 API — e.g. `API_BASE_URL=https://<your-app>.up.railway.app python
 scripts/seed_test_data.py`.
 
-CAVEAT ABOUT RUNNING THIS AGAINST A DEPLOYED API (e.g. Railway): the
-process_csv/resize_image jobs below submit a *file_path* the worker later
-opens on ITS OWN filesystem. Locally, docker-compose's bind mount makes
-"this host's ./uploads" and "the worker container's /app/uploads" the
-same files. A deployed worker (Railway or otherwise) has no such shared
-mount to this script's machine, so only the two send_email jobs below —
-which carry their payload inline, not a file path — will actually
-succeed against a remote API; the CSV/image jobs will enqueue but fail
-when the worker can't find the file. Use this script's file-based jobs
-for local docker-compose demos only, until file uploads move to shared/
-object storage.
+CAVEAT ABOUT RUNNING THIS AGAINST A DEPLOYED API (e.g. Railway): every job
+below submits a *file path* that the worker opens on ITS OWN filesystem.
+Locally, docker-compose's bind mount makes "this host's ./uploads" and "the
+worker container's /app/uploads" the same files. A deployed worker has no
+such mount, so these jobs won't find the generated files there. Use this
+script for local docker-compose demos only.
+
+NO send_email JOBS, ON PURPOSE: the worker sends REAL email over SMTP.
+Never add a valid send_email payload to this script.
 """
 
 import os
@@ -119,8 +117,10 @@ def main() -> None:
 
     os.makedirs(UPLOADS_DIR, exist_ok=True)
 
-    csv_path = os.path.join(UPLOADS_DIR, "sample.csv")
-    image_path = os.path.join(UPLOADS_DIR, "sample.jpg")
+    # Forward slashes, not os.path.join: the Linux worker opens these paths,
+    # and on a Windows host os.path.join would produce "uploads\\sample.csv".
+    csv_path = f"{UPLOADS_DIR}/sample.csv"
+    image_path = f"{UPLOADS_DIR}/sample.jpg"
 
     generate_sample_csv(csv_path, total_rows=500)
     generate_sample_image(image_path)
@@ -135,13 +135,16 @@ def main() -> None:
         print(f"  ({exc})")
         sys.exit(1)
 
-    # A mix of all three job types, matching the "5 jobs of mixed types"
-    # requirement: 2 CSV jobs, 2 email jobs, 1 image-resize job.
+    # One of each file-based job type, plus a second CSV job. Five in total:
+    # the default rate limit is 5 submissions per user per minute.
     jobs_to_submit = [
         ("process_csv", {"file_path": csv_path}),
         ("process_csv", {"file_path": csv_path}),
-        ("send_email", {"to": "alice@example.com", "subject": "Welcome!", "body": "Thanks for signing up."}),
-        ("send_email", {"to": "bob@example.com", "subject": "Reminder", "body": "Your invoice is due soon."}),
+        ("data_pipeline", {"file_path": csv_path, "operations": ["validate", "clean", "transform", "stats"]}),
+        (
+            "image_processor",
+            {"image_path": image_path, "operations": ["resize", "convert"], "resize_dimensions": [[640, 480]]},
+        ),
         (
             "resize_image",
             {"image_path": image_path, "sizes": [[800, 600], [400, 300], [100, 100]]},
@@ -153,7 +156,7 @@ def main() -> None:
     with httpx.Client() as client:
         for job_type, payload in jobs_to_submit:
             job_id = submit_job(client, user_id="seed-script", job_type=job_type, payload=payload)
-            print(f"  [{job_type:>13}] job_id = {job_id}")
+            print(f"  [{job_type:>15}] job_id = {job_id}")
 
     print(
         "\nDone. Track these jobs with:\n"

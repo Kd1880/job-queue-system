@@ -18,35 +18,22 @@
 # environments.
 
 services:
-  # --------------------------------------------------------------------------
-  # POSTGRES: permanent storage for job state.
-  # --------------------------------------------------------------------------
+ 
   postgres:
-    # PostgreSQL 15 Alpine = lightweight version of Postgres.
-    # Alpine Linux base = much smaller Docker image (~80MB vs ~380MB for the
-    # default debian-based image), which means faster `docker-compose up`
-    # on a clean machine (less to download).
+    
     image: postgres:15-alpine
 
     container_name: jobqueue_postgres
-
-    # These credentials are only for local development. They match the
-    # values baked into DATABASE_URL in .env. In production (e.g. AWS RDS),
-    # never use default/hardcoded credentials — use a secrets manager.
     environment:
       POSTGRES_DB: jobqueue
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
 
     ports:
-      # host:container — exposes Postgres on localhost:5432 so you can
-      # connect with psql/DBeaver from the host machine for debugging,
-      # even though api/worker reach it via the internal "postgres" hostname.
       - "5432:5432"
 
     volumes:
       # Named volume persists database files across `docker-compose down` /
-      # `up` cycles (but NOT across `docker-compose down -v`, which deletes
       # volumes). Without this, all job history would vanish every restart.
       - postgres_data:/var/lib/postgresql/data
 
@@ -57,26 +44,17 @@ services:
       # This creates our tables/indexes with zero manual setup.
       - ./migrations/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql
 
-    # Healthcheck lets other services (api, worker) wait for Postgres to be
-    # ready to accept connections, not just for the container to have
-    # started (those are different things — Postgres takes a moment after
-    # container start to finish initializing on a fresh volume).
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d jobqueue"]
       interval: 5s
       timeout: 5s
       retries: 10
 
-  # --------------------------------------------------------------------------
+  
   # REDIS: the fast in-memory queue that hands jobs off to the worker.
-  # --------------------------------------------------------------------------
+ 
   redis:
-    # Redis 7 Alpine, same reasoning as Postgres Alpine above: small image,
-    # fast pulls, nothing we don't need (no persistence config required
-    # since Redis here is a transient queue, not a database — if Redis
-    # restarts and loses queued jobs, Postgres still has every job recorded
-    # as 'pending' and could be manually re-queued; that reconciliation
-    # logic is out of scope for Phase 1).
+  
     image: redis:7-alpine
 
     container_name: jobqueue_redis
@@ -91,9 +69,9 @@ services:
       timeout: 5s
       retries: 10
 
-  # --------------------------------------------------------------------------
+ 
   # API: FastAPI HTTP server. Accepts job submissions, serves job status.
-  # --------------------------------------------------------------------------
+
   api:
     build:
       # Build context = ./api, so the Dockerfile there only has access to
@@ -156,12 +134,12 @@ services:
 
     command: uvicorn api.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir /app/api
 
-  # --------------------------------------------------------------------------
+ 
   # WORKER: background process. Takes jobs from Redis (BLMOVE), executes them,
   # writes results back to Postgres. Runs independently of the API process
   # (a crash in the worker never takes down the HTTP server, and vice
   # versa) — this separation is the core idea of a job queue architecture.
-  # --------------------------------------------------------------------------
+
   worker:
     build:
       context: .

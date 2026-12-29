@@ -1,5 +1,5 @@
 """
-scripts/load_test.py
+scripts/generate_traffic.py
 ------------------
 PURPOSE: Generates 5 minutes of mixed, realistic-looking traffic against the
          API so there is something to look at in SigNoz: successful writes
@@ -9,7 +9,7 @@ HOW TO RUN:
   1. Start the stack with telemetry on:
        docker compose -f docker-compose.yml -f docker-compose.otel.yml up --build
   2. From the repo root (on your HOST machine, not inside a container),
-     run:                     python scripts/load_test.py
+     run:                     python scripts/generate_traffic.py
   Ctrl+C stops early and still prints the summary.
 
 Override the target with the API_BASE_URL env var (default

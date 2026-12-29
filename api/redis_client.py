@@ -1,27 +1,21 @@
 """
 api/redis_client.py
 ------------------
-PURPOSE: Owns every direct interaction between the FastAPI app and Redis.
-         In Phase 1, Redis has exactly one job: act as the handoff queue
-         between "a job was submitted" (api) and "a worker should execute
-         it" (worker), via a single Redis LIST named "jobs:queue".
+PURPOSE: Owns the API's queue operations in Redis: pushing new jobs onto
+         "jobs:queue" and reporting queue depth and active jobs.
 
 HOW IT FITS IN THE SYSTEM:
-  Postgres (api/database.py) is permanent storage — every job's full
-  history lives there forever. Redis is deliberately NOT permanent storage:
-  it's an in-memory, microsecond-latency inbox. A job sits in the Redis
-  list only from the moment it's submitted until a worker's BLMOVE takes it
-  into that worker's own processing list — usually milliseconds to seconds. If Redis restarted and lost the
-  list entirely, the jobs table in Postgres would still show those jobs as
-  'pending' forever (a known Phase 1 limitation — a reconciliation sweep
-  that re-enqueues stale 'pending' rows is a natural Phase 2 addition).
+  Postgres (api/database.py) is the source of truth for every job. Redis is
+  the hand-off: a job waits in "jobs:queue" until a worker's BLMOVE moves it
+  into that worker's own processing list (see worker/utils.py::take_job).
+  If Redis loses the list, the rows stay 'pending' in Postgres with nothing
+  to run them. There is no sweep for that yet (see the README's limits).
 
 WHY A REDIS LIST (not a Redis Stream or Pub/Sub):
-  A plain LIST + LPUSH/BLMOVE gives us exactly the FIFO queue semantics we
-  need with the simplest possible data structure: one queue, one consumer
-  (for now), no consumer groups or acknowledgement complexity. Streams
-  would be the right choice once Phase 2 introduces multiple competing
-  workers that need at-least-once delivery guarantees with explicit ACKs.
+  A LIST with LPUSH/BLMOVE gives first-in, first-out order plus a record of
+  who holds each job, which is all one worker pool needs. Streams (consumer
+  groups, explicit ACKs) would be the next step for several worker hosts.
+  Pub/Sub alone would drop any job sent while no worker is listening.
 """
 
 import os

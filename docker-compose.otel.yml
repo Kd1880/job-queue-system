@@ -27,7 +27,7 @@ services:
       OTEL_LOGS_EXPORTER: none
 
       # `environment` beats `env_file`, so this overrides the value in .env.
-      # Raised so scripts/load_test.py isn't mostly answered with 429s.
+      # Raised so scripts/generate_traffic.py isn't mostly answered with 429s.
       RATE_LIMIT_PER_MINUTE: "1000"
 
     # opentelemetry-instrument patches FastAPI, asyncpg and Redis at process

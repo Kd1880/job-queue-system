@@ -3,9 +3,13 @@
 # PURPOSE: Builds the container image for the background worker process.
 #
 # Deliberately a SEPARATE image from api/Dockerfile (not one shared image
-# running two different commands) so that api and worker can be scaled,
-# deployed, and restarted independently — e.g. Phase 2 will run multiple
-# worker replicas without needing multiple API replicas.
+# running two different commands) so that api and worker can be deployed and
+# restarted independently.
+#
+# RUN EXACTLY ONE REPLICA, with no overlap between the old and new container
+# during a deploy (check this on Railway or any other host). Two pools on the
+# same Redis would both have a "worker-1" and could run a job twice at once.
+# To scale, raise WORKER_COUNT instead. See worker_pool.py, KNOWN LIMITS.
 #
 # Built with build context "." (repo root — see docker-compose.yml).
 

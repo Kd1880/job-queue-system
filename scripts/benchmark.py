@@ -1,5 +1,5 @@
 """
-load_test.py
+benchmark.py
 ------------------
 Benchmark harness for the local docker-compose Job Queue System.
 
@@ -8,8 +8,14 @@ Submits N `process_csv` jobs (each with a unique user_id, to dodge the
 GET /admin/stats), then fetches every job's created_at/completed_at from
 GET /jobs/{id} to compute end-to-end throughput and latency percentiles.
 
-Usage:
-    python load_test.py --n 500 --concurrency 50 --label "workers=3"
+Usage (from the repo root, with the stack running):
+    python scripts/benchmark.py --n 500 --concurrency 50 --label WORKER_COUNT=4
+
+Comparing worker counts: --label only names the run (in the output and in
+loadtest_<label>.json). It does NOT change how many workers are running. For
+each count, set WORKER_COUNT in .env, then recreate the worker container so
+it reads the new value (`docker-compose restart` would keep the old one):
+    docker-compose up -d --force-recreate worker
 """
 
 import argparse
@@ -50,29 +56,6 @@ async def get_stats(session: aiohttp.ClientSession) -> dict:
         return await resp.json()
 
 
-async def wait_for_drain(n: int, poll_interval: float = 1.0, timeout: float = 600.0) -> float:
-    """Poll /admin/stats until queue_depth==0 and active_jobs==0 and
-    completed+failed >= n. Returns elapsed seconds since this call started."""
-    start = time.monotonic()
-    async with aiohttp.ClientSession() as session:
-        while True:
-            stats = await get_stats(session)
-            by_status = stats["jobs_by_status"]
-            done = by_status.get("completed", 0) + by_status.get("failed", 0)
-            elapsed = time.monotonic() - start
-            print(
-                f"  [{elapsed:6.1f}s] queue_depth={stats['queue_depth']:4d} "
-                f"active={stats['active_jobs']:3d} completed={by_status.get('completed',0):4d} "
-                f"failed={by_status.get('failed',0):3d} pending={by_status.get('pending',0):4d} "
-                f"running={by_status.get('running',0):3d}"
-            )
-            if stats["queue_depth"] == 0 and stats["active_jobs"] == 0 and done >= n:
-                return elapsed
-            if elapsed > timeout:
-                raise TimeoutError(f"drain did not complete within {timeout}s")
-            await asyncio.sleep(poll_interval)
-
-
 async def fetch_job(session: aiohttp.ClientSession, job_id: str, sem: asyncio.Semaphore) -> dict:
     async with sem:
         async with session.get(f"{BASE_URL}/jobs/{job_id}") as resp:
@@ -105,14 +88,14 @@ async def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--n", type=int, default=500, help="number of jobs to submit")
     parser.add_argument("--concurrency", type=int, default=50, help="max concurrent HTTP requests")
-    parser.add_argument("--label", type=str, default="", help="label for this run, e.g. workers=3")
+    parser.add_argument("--label", type=str, default="", help="name for this run, e.g. WORKER_COUNT=4 (a note only: does not change the worker count)")
     parser.add_argument("--timeout", type=float, default=600.0, help="max seconds to wait for drain")
     args = parser.parse_args()
 
     print(f"=== Load test: n={args.n} concurrency={args.concurrency} label={args.label!r} ===")
 
     # Baseline: how many jobs already exist in terminal states before this run
-    # (so wait_for_drain's "done >= n" check works against THIS run's jobs).
+    # (so wait_target's "done >= n" check works against THIS run's jobs).
     async with aiohttp.ClientSession() as session:
         baseline = await get_stats(session)
     baseline_done = baseline["jobs_by_status"].get("completed", 0) + baseline["jobs_by_status"].get("failed", 0)
@@ -122,7 +105,6 @@ async def main() -> None:
     print(f"Submitted {len(job_ids)} jobs in {submit_elapsed:.2f}s ({len(job_ids)/submit_elapsed:.1f} submits/sec)")
 
     print("Waiting for queue to drain...")
-    drain_start = time.monotonic()
 
     async def wait_target(n_target: int, timeout: float) -> float:
         start = time.monotonic()
@@ -145,7 +127,6 @@ async def main() -> None:
                 await asyncio.sleep(1.0)
 
     drain_elapsed = await wait_target(baseline_done + args.n, args.timeout)
-    total_wall = time.monotonic() - drain_start
 
     print(f"Drained in {drain_elapsed:.2f}s. Fetching job details for latency stats...")
     jobs = await fetch_all_jobs(job_ids, concurrency=args.concurrency)

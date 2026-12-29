@@ -13,10 +13,8 @@ __pycache__/
 build/
 dist/
 
-# Virtual environments (the throwaway .venv_check used for local test runs,
-# plus any standard venv names)
+# Virtual environments
 .venv/
-.venv_check/
 venv/
 env/
 
@@ -26,9 +24,6 @@ env/
 .ruff_cache/
 .coverage
 htmlcov/
-
-# ---- Node / frontend ----
-node_modules/
 
 # ---- Runtime-generated job data ----
 # These directories are created/populated at runtime by the job handlers and
@@ -58,3 +53,15 @@ Thumbs.db
 
 # Claude Code local session/tooling state (not project source)
 .claude/
+
+# ---- Local outputs ----
+loadtest_*.json
+crash_test_result.json
+*.log
+*.patch
+*.diff
+
+# ---- Other env files and editor tooling ----
+.env.*
+!.env.example
+.github/modernize/
