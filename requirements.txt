@@ -12,21 +12,14 @@ uvicorn[standard]==0.29.0
 redis==5.0.4
 asyncpg==0.29.0
 pydantic==2.7.1
-pydantic-settings==2.2.1
 # Required by pydantic's EmailStr type (api/models.py::EmailPayload) —
 # EmailStr is a thin wrapper around this package, not bundled with
 # pydantic itself; omitting it causes an ImportError at import time.
 email-validator==2.1.1
 pandas==2.2.2
 Pillow==10.3.0
-# PDF processing (Phase 2+ job types). smtplib/email (Gmail SMTP) and
-# multiprocessing (worker pool) are Python stdlib — nothing to install.
-PyMuPDF==1.24.0
-python-multipart==0.0.9
-pytest==8.2.0
-pytest-asyncio==0.23.6
-httpx==0.27.0
-python-dotenv==1.0.1
+# smtplib/email (Gmail SMTP) and multiprocessing (worker pool) are Python
+# stdlib, so there is nothing to install for them.
 # Observability (OpenTelemetry -> SigNoz)
 opentelemetry-distro==0.67b2
 opentelemetry-exporter-otlp==1.46.2

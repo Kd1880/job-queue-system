@@ -21,12 +21,11 @@ CONTENTS:
   JobDetailResponse  - GET /jobs/{id} response body
   JobListResponse    - GET /jobs response body (paginated)
   AdminStatsResponse - GET /admin/stats response body
-  ErrorResponse      - shape of every error response in the system
 """
 
 from datetime import datetime
 from enum import Enum
-from typing import Any, List, Optional, Tuple
+from typing import List, Optional, Tuple
 from uuid import UUID
 
 from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
@@ -285,15 +284,3 @@ class AdminStatsResponse(BaseModel):
     # length of the per-worker "jobs:processing:<WORKER_ID>" lists (kept for
     # crash recovery, reused here as a busy-ness signal). 0 = all workers idle.
     active_jobs: int
-
-
-
-class ErrorResponse(BaseModel):
-    """
-    Consistent error shape returned by every endpoint in the system,
-    regardless of failure type (validation, not-found, server error).
-    A frontend only ever needs to handle ONE error shape, not a different
-    one per endpoint.
-    """
-    error: str
-    detail: Optional[str] = None
