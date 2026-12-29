@@ -105,6 +105,7 @@ job-queue-system/
 ├── docker-compose.otel.yml # Optional override: api telemetry -> SigNoz Cloud
 ├── .env                   # Shared connection strings / tunables for api + worker
 ├── requirements.txt       # Single dependency list shared by both images
+├── requirements-dev.txt   # requirements.txt + test-only packages
 ├── api/                   # FastAPI HTTP server
 │   ├── main.py             # App wiring, lifespan, global error handlers
 │   ├── models.py            # Pydantic request/response + payload schemas
@@ -127,6 +128,7 @@ job-queue-system/
 │   └── load_test.py       # 5 minutes of mixed traffic for observability
 └── tests/
     ├── test_api.py         # Payload validation + integration tests
+    ├── test_recovery.py    # Crash-recovery tests (fakeredis)
     └── test_worker.py      # Job handler unit tests
 ```
 
@@ -155,10 +157,12 @@ pending  →  running  →  completed
 ## Running tests
 
 ```bash
-pip install -r requirements.txt
+# Runtime dependencies plus test-only ones (fakeredis)
+pip install -r requirements-dev.txt
 
-# Fast, no external services needed — payload validation + job handler tests
-pytest
+# No external services needed: payload validation, job handler and
+# crash-recovery tests
+pytest -m "not integration"
 
 # Full end-to-end tests against a live stack (run docker-compose up first)
 pytest -m integration
@@ -175,6 +179,7 @@ and `worker` containers via docker-compose's `env_file`:
 | `REDIS_URL`      | Redis connection string                                |
 | `API_HOST`/`API_PORT` | Uvicorn bind address                              |
 | `MAX_RETRIES`    | Retry attempts before a job is sent to the DLQ         |
+| `MAX_CRASHES`    | Worker deaths on one job before it is sent to the DLQ  |
 | `WORKER_TIMEOUT` | Seconds the worker's `BRPOP` blocks before looping     |
 
 ## Frontend — Relay dashboard

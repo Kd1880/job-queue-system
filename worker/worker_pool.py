@@ -41,6 +41,15 @@ HOW 3 WORKERS SHARE ONE QUEUE SAFELY:
       re-push, requeue race), only one can flip it pending->running.
   Workers being ignorant of each other is what makes scaling trivial:
   WORKER_COUNT=10 changes nothing about correctness, only throughput.
+
+KNOWN LIMITS:
+  Worker ids ("worker-1", ...) are unique only within ONE supervisor. Do not
+  run two worker containers against the same Redis: both would have a
+  worker-1 sharing one processing list, and one container's recovery would
+  requeue jobs the other is still running, so they would run twice at the
+  same time. Supporting that needs per-host worker ids, plus heartbeats or
+  leases (a visibility timeout, as in SQS), because a supervisor can't see
+  whether a process on another host is alive.
 """
 
 import asyncio
@@ -188,8 +197,8 @@ def main() -> None:
       1. Run crash recovery (requeue jobs left over from a previous run).
       2. Spawn WORKER_COUNT worker processes.
       3. Supervise: if a worker dies unexpectedly, requeue the job it was
-         holding and spawn a replacement — one poisoned job or C-extension segfault must
-         never permanently shrink the pool.
+         holding and spawn a replacement — one poisoned job or C-extension
+         segfault must never permanently shrink the pool.
       4. On SIGTERM/SIGINT: terminate all workers, wait for them to exit
          (with a timeout), then exit cleanly.
     """
