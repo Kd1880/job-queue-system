@@ -135,7 +135,7 @@ Submit a job that uses the bundled sample file:
 ```bash
 curl -X POST http://localhost:8000/jobs \
   -H "Content-Type: application/json" \
-  -d '{"user_id": "demo", "type": "process_csv", "payload": {"file_path": "samples/sample.csv"}}'
+  -d '{"user_id": "demo", "type": "process_csv", "payload": {"file_path": "uploads/sample.csv"}}'
 
 curl http://localhost:8000/jobs/<job_id>
 ```

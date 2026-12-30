@@ -1977,10 +1977,10 @@
       { key:"body", label:"Body", type:"textarea", placeholder:"Plain-text message body" }
     ],
     process_csv: [
-      { key:"file_path", label:"File path", type:"text", placeholder:"uploads/data.csv", default:"samples/sample.csv" }
+      { key:"file_path", label:"File path", type:"text", placeholder:"uploads/data.csv", default:"uploads/sample.csv" }
     ],
     resize_image: [
-      { key:"image_path", label:"Image path", type:"text", placeholder:"uploads/photo.jpg", default:"samples/sample.png" },
+      { key:"image_path", label:"Image path", type:"text", placeholder:"uploads/photo.jpg", default:"uploads/sample.png" },
       { key:"width", label:"Width", type:"number", placeholder:"800" },
       { key:"height", label:"Height", type:"number", placeholder:"600" }
     ],
@@ -2028,7 +2028,8 @@
       opts.fieldsEl.innerHTML = SUBMIT_FIELDS[type].map(function(f){
         // `default` (unlike `placeholder`) is a real pre-filled value, not
         // ghost text — lets a job type with a known-good demo input (e.g.
-        // process_csv -> samples/sample.csv, bundled into every deploy —
+        // process_csv -> uploads/sample.csv; if a deploy lacks that file, the
+        // worker falls back to the bundled samples/sample.csv —
         // see worker/job_handlers/csv_handler.py) submit successfully with
         // zero typing, while fields with no sensible default (email
         // recipient, subject) stay empty and required as before.

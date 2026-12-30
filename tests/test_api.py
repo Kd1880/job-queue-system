@@ -25,7 +25,14 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
-from api.models import CsvPayload, EmailPayload, ImagePayload, JobSubmitRequest
+from api.models import (
+    CsvPayload,
+    DataPipelinePayload,
+    EmailPayload,
+    ImagePayload,
+    ImageProcessorPayload,
+    JobSubmitRequest,
+)
 
 
 # ============================================================================
@@ -48,6 +55,27 @@ class TestEmailPayload:
             EmailPayload(to="user@example.com", subject="", body="Hello there")
 
 
+# Paths a job must never be allowed to read.
+UNSAFE_PATHS = [
+    "/etc/passwd",
+    "/proc/self/environ",
+    "../secrets.csv",
+    "uploads/../samples/sample.csv",
+    "samples/sample.csv",
+    "uploads\\data.csv",
+    "uploads/notes.txt",
+]
+UNSAFE_IMAGE_PATHS = [
+    "/etc/passwd",
+    "/dev/zero",
+    "../photo.png",
+    "uploads/../samples/sample.png",
+    "samples/sample.png",
+    "uploads\\photo.png",
+    "uploads/data.csv",
+]
+
+
 class TestCsvPayload:
     def test_accepts_valid_payload(self):
         payload = CsvPayload(file_path="uploads/data.csv")
@@ -56,6 +84,27 @@ class TestCsvPayload:
     def test_rejects_missing_file_path(self):
         with pytest.raises(ValidationError):
             CsvPayload()
+
+    @pytest.mark.parametrize("bad_path", UNSAFE_PATHS)
+    def test_rejects_unsafe_file_path(self, bad_path):
+        with pytest.raises(ValidationError):
+            CsvPayload(file_path=bad_path)
+
+    def test_rejects_json(self):
+        with pytest.raises(ValidationError):
+            CsvPayload(file_path="uploads/data.json")
+
+
+class TestDataPipelinePayload:
+    @pytest.mark.parametrize("path", ["uploads/data.csv", "uploads/data.json"])
+    def test_accepts_csv_and_json(self, path):
+        payload = DataPipelinePayload(file_path=path, operations=["clean"])
+        assert payload.file_path == path
+
+    @pytest.mark.parametrize("bad_path", UNSAFE_PATHS)
+    def test_rejects_unsafe_file_path(self, bad_path):
+        with pytest.raises(ValidationError):
+            DataPipelinePayload(file_path=bad_path, operations=["clean"])
 
 
 class TestImagePayload:
@@ -72,6 +121,22 @@ class TestImagePayload:
         # see the sizes_must_be_positive validator in api/models.py.
         with pytest.raises(ValidationError):
             ImagePayload(image_path="uploads/photo.jpg", sizes=[[0, 600]])
+
+    @pytest.mark.parametrize("bad_path", UNSAFE_IMAGE_PATHS)
+    def test_rejects_unsafe_image_path(self, bad_path):
+        with pytest.raises(ValidationError):
+            ImagePayload(image_path=bad_path, sizes=[[100, 100]])
+
+
+class TestImageProcessorPayload:
+    def test_accepts_valid_payload(self):
+        payload = ImageProcessorPayload(image_path="uploads/photo.jpg", operations=["resize"])
+        assert payload.image_path == "uploads/photo.jpg"
+
+    @pytest.mark.parametrize("bad_path", UNSAFE_IMAGE_PATHS)
+    def test_rejects_unsafe_image_path(self, bad_path):
+        with pytest.raises(ValidationError):
+            ImageProcessorPayload(image_path=bad_path, operations=["resize"])
 
 
 # ============================================================================
@@ -138,7 +203,7 @@ class TestJobsEndpointsIntegration:
             json={
                 "user_id": "test-user",
                 "type": "process_csv",
-                "payload": {"file_path": "samples/sample.csv"},
+                "payload": {"file_path": "uploads/sample.csv"},
             },
             timeout=5,
         )
@@ -153,7 +218,7 @@ class TestJobsEndpointsIntegration:
             json={
                 "user_id": "test-user",
                 "type": "process_csv",
-                "payload": {"file_path": "samples/sample.csv"},
+                "payload": {"file_path": "uploads/sample.csv"},
             },
             timeout=5,
         )

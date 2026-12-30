@@ -118,8 +118,9 @@ def main() -> None:
     os.makedirs(UPLOADS_DIR, exist_ok=True)
 
     # Forward slashes, not os.path.join: the Linux worker opens these paths,
-    # and on a Windows host os.path.join would produce "uploads\\sample.csv".
-    csv_path = f"{UPLOADS_DIR}/sample.csv"
+    # and on a Windows host os.path.join would produce "uploads\\seed_sample.csv".
+    # Not named sample.csv, so it never overwrites the demo file.
+    csv_path = f"{UPLOADS_DIR}/seed_sample.csv"
     image_path = f"{UPLOADS_DIR}/sample.jpg"
 
     generate_sample_csv(csv_path, total_rows=500)

@@ -36,6 +36,8 @@ import re
 
 import pandas as pd
 
+from worker.job_handlers.path_safety import ensure_inside_uploads
+
 # Bundled demo data (samples/sample.csv at the repo root, copied into both
 # Docker images at /app/samples — see api/Dockerfile and worker/Dockerfile).
 # Relative, not "/app/samples/...", so this also resolves correctly when
@@ -52,7 +54,7 @@ def _looks_like_recoverable_path(path: str, sample_basename: str) -> bool:
 
     WHY THIS DISTINCTION MATTERS: falling back to the sample for literally
     ANY missing path would also swallow a deliberately bad path (e.g.
-    "missing.csv") used to demo the retry -> DLQ flow — that job would
+    "uploads/missing.csv") used to demo the retry -> DLQ flow — that job would
     complete via someone else's sample data as JOB ONLY OUTPUT, silently
     hiding the failure it's supposed to demonstrate. Recovering only
     recognizable "our sample, wrong location" paths keeps a genuine bad
@@ -75,12 +77,14 @@ def handle_process_csv(payload: dict) -> dict:
     ARGS:
       payload: {"file_path": str} — path to the input CSV, relative to the
                shared working directory (e.g. "uploads/data.csv"). Already
-               validated for presence/type by CsvPayload (api/models.py);
+               validated by CsvPayload (api/models.py) at submission, and
+               checked again here to be inside uploads/;
                whether the FILE ITSELF actually exists is checked here,
                at execution time, since it could theoretically be uploaded
                moments after the job was submitted.
 
     FLOW:
+      0. Reject any path outside uploads/ (see ensure_inside_uploads).
       1. If the file doesn't exist, either recover via the bundled sample
          (see _looks_like_recoverable_path) or raise a clear error, so the
          worker's retry/DLQ logic (worker/worker.py) has a meaningful
@@ -112,9 +116,14 @@ def handle_process_csv(payload: dict) -> dict:
     file_path = payload["file_path"]
     used_sample_fallback = False
 
+    # Step 0: must come before anything touches the file. The fallback below
+    # may still switch to SAMPLE_CSV_PATH, which is outside uploads/ but is
+    # our own constant, never user input.
+    ensure_inside_uploads(file_path)
+
     # Step 1: missing file — either recover via the bundled sample or fail
     # with a clear message. See _looks_like_recoverable_path's docstring
-    # for why an arbitrary bad path (e.g. "missing.csv") must NOT recover:
+    # for why an arbitrary bad path (e.g. "uploads/missing.csv") must NOT recover:
     # it needs to keep failing so the retry -> DLQ path stays demonstrable.
     if not os.path.exists(file_path):
         recoverable = _looks_like_recoverable_path(file_path, os.path.basename(SAMPLE_CSV_PATH))
@@ -241,6 +250,9 @@ def handle_data_pipeline(payload: dict) -> dict:
     """
     file_path = payload["file_path"]
     operations = payload["operations"]
+
+    # Same check as handle_process_csv: never open a path outside uploads/.
+    ensure_inside_uploads(file_path)
 
     # Fail fast with a clear message for the retry/DLQ error history.
     if not os.path.exists(file_path):

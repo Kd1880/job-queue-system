@@ -54,7 +54,7 @@ def submit_csv_job(client: httpx.Client) -> httpx.Response:
         json={
             "user_id": random_user(),
             "type": "process_csv",
-            "payload": {"file_path": "samples/sample.csv"},
+            "payload": {"file_path": "uploads/sample.csv"},
         },
     )
 

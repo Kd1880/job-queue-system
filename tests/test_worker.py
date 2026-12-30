@@ -22,9 +22,9 @@ import pytest
 from PIL import Image
 
 from worker.job_handlers import email_handler
-from worker.job_handlers.csv_handler import handle_process_csv
+from worker.job_handlers.csv_handler import handle_data_pipeline, handle_process_csv
 from worker.job_handlers.email_handler import handle_send_email
-from worker.job_handlers.image_handler import handle_resize_image
+from worker.job_handlers.image_handler import handle_image_processor, handle_resize_image
 
 
 # ============================================================================
@@ -44,10 +44,10 @@ class TestCsvHandler:
                 "email": ["a@x.com", "b@x.com", "a@x.com", "c@x.com", "b@x.com"],
             }
         )
-        input_path = tmp_path / "sample.csv"
-        df.to_csv(input_path, index=False)
+        (tmp_path / "uploads").mkdir()
+        df.to_csv(tmp_path / "uploads" / "sample.csv", index=False)
 
-        result = handle_process_csv({"file_path": str(input_path)})
+        result = handle_process_csv({"file_path": "uploads/sample.csv"})
 
         assert result["original_rows"] == 5
         assert result["duplicate_rows"] == 2
@@ -63,7 +63,30 @@ class TestCsvHandler:
     def test_missing_file_raises_file_not_found(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         with pytest.raises(FileNotFoundError):
-            handle_process_csv({"file_path": "does/not/exist.csv"})
+            handle_process_csv({"file_path": "uploads/does_not_exist.csv"})
+
+    @pytest.mark.parametrize("bad_path", ["secret.csv", "uploads/../secret.csv", "/etc/passwd"])
+    def test_rejects_paths_outside_uploads(self, tmp_path, monkeypatch, bad_path):
+        # The files exist, so only the containment check can stop the read.
+        # This is the protection for requeued jobs, which skip the API.
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "uploads").mkdir()
+        (tmp_path / "secret.csv").write_text("a,b\n1,2\n")
+
+        with pytest.raises(ValueError, match="uploads"):
+            handle_process_csv({"file_path": bad_path})
+        with pytest.raises(ValueError, match="uploads"):
+            handle_data_pipeline({"file_path": bad_path, "operations": ["clean"]})
+
+    def test_missing_sample_in_uploads_falls_back_to_bundled_sample(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "samples").mkdir()
+        (tmp_path / "samples" / "sample.csv").write_text("a,b\n1,2\n1,2\n")
+
+        result = handle_process_csv({"file_path": "uploads/sample.csv"})
+
+        assert result["used_sample_fallback"] is True
+        assert result["cleaned_rows"] == 1
 
 
 # ============================================================================
@@ -76,11 +99,11 @@ class TestImageHandler:
 
         # A tiny real image is enough to exercise Pillow's actual resize
         # logic — no need for a large fixture file.
-        source_path = tmp_path / "photo.png"
-        Image.new("RGB", (1920, 1080), color="blue").save(source_path)
+        (tmp_path / "uploads").mkdir()
+        Image.new("RGB", (1920, 1080), color="blue").save(tmp_path / "uploads" / "photo.png")
 
         sizes = [[800, 600], [400, 300], [100, 100]]
-        result = handle_resize_image({"image_path": str(source_path), "sizes": sizes})
+        result = handle_resize_image({"image_path": "uploads/photo.png", "sizes": sizes})
 
         assert result["original_size"] == [1920, 1080]
         assert len(result["output_files"]) == 3
@@ -97,7 +120,31 @@ class TestImageHandler:
     def test_missing_file_raises_file_not_found(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         with pytest.raises(FileNotFoundError):
-            handle_resize_image({"image_path": "does/not/exist.jpg", "sizes": [[100, 100]]})
+            handle_resize_image({"image_path": "uploads/does_not_exist.jpg", "sizes": [[100, 100]]})
+
+    @pytest.mark.parametrize(
+        "bad_path", ["secret.png", "uploads/../secret.png", "uploads/../missing.png", "/etc/passwd"]
+    )
+    def test_rejects_paths_outside_uploads(self, tmp_path, monkeypatch, bad_path):
+        # secret.png exists and missing.png does not; both must give the same
+        # error, so a job cannot be used to probe for files.
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "uploads").mkdir()
+        Image.new("RGB", (10, 10)).save(tmp_path / "secret.png")
+
+        with pytest.raises(ValueError, match="must stay inside uploads"):
+            handle_resize_image({"image_path": bad_path, "sizes": [[100, 100]]})
+        with pytest.raises(ValueError, match="must stay inside uploads"):
+            handle_image_processor({"image_path": bad_path, "operations": ["resize"]})
+
+    def test_missing_sample_in_uploads_falls_back_to_bundled_sample(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "samples").mkdir()
+        Image.new("RGB", (10, 10)).save(tmp_path / "samples" / "sample.png")
+
+        result = handle_resize_image({"image_path": "uploads/sample.png", "sizes": [[5, 5]]})
+
+        assert result["used_sample_fallback"] is True
 
 
 # ============================================================================
