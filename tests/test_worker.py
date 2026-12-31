@@ -6,23 +6,25 @@ PURPOSE: Tests for the job handlers — the actual work each job type
          of the queue/database plumbing around them.
 
 WHY NO POSTGRES/REDIS HERE: worker/worker.py's main loop is thin
-orchestration glue (BRPOP -> call a handler -> write status) that is best
+orchestration glue (BLMOVE -> call a handler -> write status) that is best
 proven correct by the integration tests in tests/test_api.py (which
 exercise the full pipeline end-to-end through a live stack). This file
-instead unit-tests the handlers directly with real files on disk — no
-mocking needed, since pandas/Pillow/asyncio.sleep are all fast and
-deterministic for the small inputs used here.
+instead unit-tests the handlers directly: CSV and image handlers with real
+files on disk, the email handler with a fake SMTP server so that running
+the tests never sends mail.
 """
 
 import os
+import smtplib
 
 import pandas as pd
 import pytest
 from PIL import Image
 
-from worker.job_handlers.csv_handler import handle_process_csv
+from worker.job_handlers import email_handler
+from worker.job_handlers.csv_handler import handle_data_pipeline, handle_process_csv
 from worker.job_handlers.email_handler import handle_send_email
-from worker.job_handlers.image_handler import handle_resize_image
+from worker.job_handlers.image_handler import handle_image_processor, handle_resize_image
 
 
 # ============================================================================
@@ -42,10 +44,10 @@ class TestCsvHandler:
                 "email": ["a@x.com", "b@x.com", "a@x.com", "c@x.com", "b@x.com"],
             }
         )
-        input_path = tmp_path / "sample.csv"
-        df.to_csv(input_path, index=False)
+        (tmp_path / "uploads").mkdir()
+        df.to_csv(tmp_path / "uploads" / "sample.csv", index=False)
 
-        result = handle_process_csv({"file_path": str(input_path)})
+        result = handle_process_csv({"file_path": "uploads/sample.csv"})
 
         assert result["original_rows"] == 5
         assert result["duplicate_rows"] == 2
@@ -61,7 +63,30 @@ class TestCsvHandler:
     def test_missing_file_raises_file_not_found(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         with pytest.raises(FileNotFoundError):
-            handle_process_csv({"file_path": "does/not/exist.csv"})
+            handle_process_csv({"file_path": "uploads/does_not_exist.csv"})
+
+    @pytest.mark.parametrize("bad_path", ["secret.csv", "uploads/../secret.csv", "/etc/passwd"])
+    def test_rejects_paths_outside_uploads(self, tmp_path, monkeypatch, bad_path):
+        # The files exist, so only the containment check can stop the read.
+        # This is the protection for requeued jobs, which skip the API.
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "uploads").mkdir()
+        (tmp_path / "secret.csv").write_text("a,b\n1,2\n")
+
+        with pytest.raises(ValueError, match="uploads"):
+            handle_process_csv({"file_path": bad_path})
+        with pytest.raises(ValueError, match="uploads"):
+            handle_data_pipeline({"file_path": bad_path, "operations": ["clean"]})
+
+    def test_missing_sample_in_uploads_falls_back_to_bundled_sample(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "samples").mkdir()
+        (tmp_path / "samples" / "sample.csv").write_text("a,b\n1,2\n1,2\n")
+
+        result = handle_process_csv({"file_path": "uploads/sample.csv"})
+
+        assert result["used_sample_fallback"] is True
+        assert result["cleaned_rows"] == 1
 
 
 # ============================================================================
@@ -74,11 +99,11 @@ class TestImageHandler:
 
         # A tiny real image is enough to exercise Pillow's actual resize
         # logic — no need for a large fixture file.
-        source_path = tmp_path / "photo.png"
-        Image.new("RGB", (1920, 1080), color="blue").save(source_path)
+        (tmp_path / "uploads").mkdir()
+        Image.new("RGB", (1920, 1080), color="blue").save(tmp_path / "uploads" / "photo.png")
 
         sizes = [[800, 600], [400, 300], [100, 100]]
-        result = handle_resize_image({"image_path": str(source_path), "sizes": sizes})
+        result = handle_resize_image({"image_path": "uploads/photo.png", "sizes": sizes})
 
         assert result["original_size"] == [1920, 1080]
         assert len(result["output_files"]) == 3
@@ -95,28 +120,104 @@ class TestImageHandler:
     def test_missing_file_raises_file_not_found(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         with pytest.raises(FileNotFoundError):
-            handle_resize_image({"image_path": "does/not/exist.jpg", "sizes": [[100, 100]]})
+            handle_resize_image({"image_path": "uploads/does_not_exist.jpg", "sizes": [[100, 100]]})
+
+    @pytest.mark.parametrize(
+        "bad_path", ["secret.png", "uploads/../secret.png", "uploads/../missing.png", "/etc/passwd"]
+    )
+    def test_rejects_paths_outside_uploads(self, tmp_path, monkeypatch, bad_path):
+        # secret.png exists and missing.png does not; both must give the same
+        # error, so a job cannot be used to probe for files.
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "uploads").mkdir()
+        Image.new("RGB", (10, 10)).save(tmp_path / "secret.png")
+
+        with pytest.raises(ValueError, match="must stay inside uploads"):
+            handle_resize_image({"image_path": bad_path, "sizes": [[100, 100]]})
+        with pytest.raises(ValueError, match="must stay inside uploads"):
+            handle_image_processor({"image_path": bad_path, "operations": ["resize"]})
+
+    def test_missing_sample_in_uploads_falls_back_to_bundled_sample(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "samples").mkdir()
+        Image.new("RGB", (10, 10)).save(tmp_path / "samples" / "sample.png")
+
+        result = handle_resize_image({"image_path": "uploads/sample.png", "sizes": [[5, 5]]})
+
+        assert result["used_sample_fallback"] is True
 
 
 # ============================================================================
 # EMAIL HANDLER TESTS
 # ============================================================================
 
+PAYLOAD = {"to": "someone@example.com", "subject": "Hi", "body": "Hello"}
+
+
+class FakeSMTP:
+    """
+    Stands in for smtplib.SMTP and records what the handler does, so these
+    tests can never send a real email, whatever credentials are in the
+    environment. `refuse_login` imitates Gmail rejecting the password.
+    """
+
+    calls: list = []
+    refuse_login = False
+
+    def __init__(self, host, port, timeout):
+        self.calls.append(("connect", host, port))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+    def starttls(self):
+        self.calls.append(("starttls",))
+
+    def login(self, user, password):
+        self.calls.append(("login", user, password))
+        if self.refuse_login:
+            raise smtplib.SMTPAuthenticationError(535, b"bad credentials")
+
+    def send_message(self, message):
+        self.calls.append(("send", message))
+
+
 class TestEmailHandler:
-    async def test_returns_expected_result_shape(self, monkeypatch):
-        # Patch asyncio.sleep so this test doesn't actually wait 1 real
-        # second — we're testing the handler's output shape, not timing.
-        import worker.job_handlers.email_handler as email_handler_module
+    @pytest.fixture(autouse=True)
+    def fake_smtp(self, monkeypatch):
+        """autouse: no test in this class can reach a real mail server."""
+        monkeypatch.setattr(FakeSMTP, "calls", [])
+        monkeypatch.setattr(email_handler.smtplib, "SMTP", FakeSMTP)
+        monkeypatch.setattr(email_handler, "EMAIL_USER", "sender@example.com")
+        monkeypatch.setattr(email_handler, "EMAIL_PASSWORD", "app-password")
+        return FakeSMTP
 
-        async def instant_sleep(_seconds):
-            return None
+    async def test_sends_message_and_returns_result(self, fake_smtp):
+        result = await handle_send_email({**PAYLOAD, "html_body": "<p>Hello</p>"})
 
-        monkeypatch.setattr(email_handler_module.asyncio, "sleep", instant_sleep)
+        # TLS must be on before the password is sent.
+        assert [call[0] for call in fake_smtp.calls] == ["connect", "starttls", "login", "send"]
+        message = fake_smtp.calls[-1][1]
+        assert message["To"] == "someone@example.com"
+        assert message["Subject"] == "Hi"
+        assert [part.get_content_type() for part in message.get_payload()] == ["text/plain", "text/html"]
 
-        result = await handle_send_email(
-            {"to": "someone@example.com", "subject": "Hi", "body": "Hello"}
-        )
-
+        assert result["sent"] is True
         assert result["to"] == "someone@example.com"
-        assert result["message_id"].startswith("mock-")
+        assert result["message_id"] in message["Message-ID"]
         assert "sent_at" in result
+
+    async def test_rejected_login_raises_clear_error(self, fake_smtp, monkeypatch):
+        monkeypatch.setattr(fake_smtp, "refuse_login", True)
+        with pytest.raises(ValueError, match="App Password"):
+            await handle_send_email(PAYLOAD)
+        assert "send" not in [call[0] for call in fake_smtp.calls]
+
+    async def test_missing_credentials_fail_before_connecting(self, fake_smtp, monkeypatch):
+        monkeypatch.setattr(email_handler, "EMAIL_PASSWORD", None)
+        with pytest.raises(ValueError, match="EMAIL_PASSWORD"):
+            await handle_send_email(PAYLOAD)
+        assert fake_smtp.calls == []

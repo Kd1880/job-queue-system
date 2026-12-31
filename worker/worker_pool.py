@@ -4,13 +4,14 @@ worker/worker_pool.py
 PURPOSE: Phase 2 entry point for the worker container. Instead of one
          worker loop, runs WORKER_COUNT (default 3) independent worker
          PROCESSES in parallel, supervises them (restarting any that
-         crash), runs crash-recovery once at startup, and shuts the whole
-         pool down gracefully on SIGTERM/SIGINT.
+         crash), requeues the jobs a dead worker was holding (at startup
+         and before each respawn), and shuts the whole pool down
+         gracefully on SIGTERM/SIGINT.
 
 HOW IT FITS IN THE SYSTEM:
   docker-compose.yml's worker service now runs `python -m worker.worker_pool`
   (previously `python -m worker.worker`). Each child process runs the
-  UNCHANGED worker/worker.py main() loop — this file adds parallelism
+  same worker/worker.py main() loop — this file adds parallelism
   AROUND the existing worker, it doesn't reimplement it.
 
 MULTIPROCESSING vs THREADING — WHY PROCESSES:
@@ -32,14 +33,23 @@ MULTIPROCESSING vs THREADING — WHY PROCESSES:
 HOW 3 WORKERS SHARE ONE QUEUE SAFELY:
   They don't coordinate with each other at all — coordination is
   delegated to the datastores:
-    Redis BRPOP is ATOMIC: when 3 workers block on the same list and a
-      job arrives, Redis hands it to exactly ONE of them. Two workers can
-      never pop the same list element.
+    Redis BLMOVE is ATOMIC: when 3 workers block on the same list and a
+      job arrives, Redis moves it to exactly ONE worker's processing list.
+      Two workers can never take the same list element.
     Postgres claim_job() (SELECT FOR UPDATE SKIP LOCKED) is the second
       gate: even if the same job_id somehow reaches two workers (manual
       re-push, requeue race), only one can flip it pending->running.
   Workers being ignorant of each other is what makes scaling trivial:
   WORKER_COUNT=10 changes nothing about correctness, only throughput.
+
+KNOWN LIMITS:
+  Worker ids ("worker-1", ...) are unique only within ONE supervisor. Do not
+  run two worker containers against the same Redis: both would have a
+  worker-1 sharing one processing list, and one container's recovery would
+  requeue jobs the other is still running, so they would run twice at the
+  same time. Supporting that needs per-host worker ids, plus heartbeats or
+  leases (a visibility timeout, as in SQS), because a supervisor can't see
+  whether a process on another host is alive.
 """
 
 import asyncio
@@ -50,10 +60,11 @@ import sys
 import time
 
 from worker.utils import (
+    PROCESSING_KEY_PREFIX,
     create_db_pool,
     create_redis_client,
     log_event,
-    recover_stuck_jobs,
+    recover_worker,
     run_migrations,
 )
 
@@ -82,7 +93,7 @@ def _run_worker(worker_number: int) -> None:
     every log call, which is how `docker-compose logs` shows exactly
     which worker picked which job.
     """
-    os.environ["WORKER_ID"] = f"worker-{worker_number}"
+    os.environ["WORKER_ID"] = _worker_id(worker_number)
 
     # Import here (not at module top) so the import happens in the child.
     # With the default 'fork' start method on Linux this is a no-op
@@ -104,7 +115,7 @@ def _spawn(worker_number: int) -> multiprocessing.Process:
         target=_run_worker,
         args=(worker_number,),
         # name shows up in `ps` output and our own logs.
-        name=f"worker-{worker_number}",
+        name=_worker_id(worker_number),
         # daemon=False (the default): daemon processes are killed abruptly
         # the instant the parent exits, mid-job. We want to control
         # shutdown ourselves (terminate -> join with timeout, below).
@@ -115,26 +126,53 @@ def _spawn(worker_number: int) -> multiprocessing.Process:
     return process
 
 
+def _worker_id(worker_number: int) -> str:
+    """The one place the id format lives: spawning and recovery must agree."""
+    return f"worker-{worker_number}"
+
+
 async def _startup_recovery() -> None:
     """
-    Crash-recovery sweep — runs ONCE, before any worker starts.
+    Requeue whatever the previous run left in flight. Runs ONCE, before any
+    worker starts, so nobody is using these lists while we empty them.
 
-    These are jobs that were being processed when a worker crashed — we
-    requeue them automatically (see worker/utils.py::recover_stuck_jobs).
-
-    WHY HERE AND NOT IN EACH WORKER: if all 3 workers swept the set on
-    startup simultaneously, they could each requeue the same orphan —
-    three copies of one job. Running it once in the supervisor, BEFORE
-    the pool exists, makes the sweep race-free by construction. (And even
-    if a duplicate somehow slipped through, claim_job() would let only
-    one copy actually execute — defense in depth.)
+    WHY WE ALSO SCAN REDIS instead of only looping over 1..WORKER_COUNT: if
+    the last run had WORKER_COUNT=6 and this one has 2, jobs held by
+    worker-3..worker-6 would never be looked at. The pattern matches pool
+    workers only ("worker-<number>"), so a solo or debug worker running next
+    to the pool keeps its own jobs.
     """
     pool = await create_db_pool()
     redis_client = create_redis_client()
     try:
         await run_migrations(pool)
-        recovered = await recover_stuck_jobs(pool, redis_client)
+
+        worker_ids = {_worker_id(n) for n in range(1, WORKER_COUNT + 1)}
+        async for key in redis_client.scan_iter(match=f"{PROCESSING_KEY_PREFIX}worker-[0-9]*"):
+            worker_ids.add(key.removeprefix(PROCESSING_KEY_PREFIX))
+
+        recovered = 0
+        for worker_id in sorted(worker_ids):
+            recovered += await recover_worker(pool, redis_client, worker_id)
         log_event("STARTUP_RECOVERY_DONE", "-", extra=f"requeued={recovered}")
+    finally:
+        await pool.close()
+        await redis_client.aclose()
+
+
+async def _recover_dead_worker(worker_id: str) -> None:
+    """
+    Requeue the jobs one dead worker was holding.
+
+    Opens its own short-lived connections: worker deaths are rare, and the
+    supervisor holding no open sockets means a forked child can't inherit
+    one and corrupt it.
+    """
+    pool = await create_db_pool()
+    redis_client = create_redis_client()
+    try:
+        recovered = await recover_worker(pool, redis_client, worker_id)
+        log_event("WORKER_RECOVERY_DONE", "-", extra=f"owner={worker_id} requeued={recovered}")
     finally:
         await pool.close()
         await redis_client.aclose()
@@ -156,14 +194,18 @@ def _handle_shutdown_signal(signum, frame) -> None:
 def main() -> None:
     """
     Supervisor lifecycle:
-      1. Run crash recovery (requeue orphans from a previous run).
+      1. Run crash recovery (requeue jobs left over from a previous run).
       2. Spawn WORKER_COUNT worker processes.
-      3. Supervise: if a worker dies unexpectedly, log it and spawn a
-         replacement — one poisoned job or C-extension segfault must
-         never permanently shrink the pool.
+      3. Supervise: if a worker dies unexpectedly, requeue the job it was
+         holding and spawn a replacement — one poisoned job or C-extension
+         segfault must never permanently shrink the pool.
       4. On SIGTERM/SIGINT: terminate all workers, wait for them to exit
          (with a timeout), then exit cleanly.
     """
+    # Label this process's own log lines. Each child overwrites this with its
+    # own id in _run_worker().
+    os.environ["WORKER_ID"] = "supervisor"
+
     log_event("POOL_STARTING", "-", extra=f"worker_count={WORKER_COUNT}")
 
     # Register shutdown handlers BEFORE spawning children, so there is no
@@ -193,20 +235,32 @@ def main() -> None:
                 log_event(
                     "WORKER_DIED",
                     "-",
-                    extra=f"name={process.name} exitcode={process.exitcode} — respawning",
+                    extra=f"name={process.name} exitcode={process.exitcode}",
                 )
-                # The crashed worker's in-flight job (if any) is still in
-                # jobs:processing — it will be recovered on the NEXT pool
-                # restart. (A future improvement: run the recovery sweep
-                # here too, now that we know a worker just died.)
+                # Recover BEFORE respawning. The replacement reuses the same
+                # worker id, so once it is running we could no longer tell
+                # the dead worker's jobs from the ones it just picked up.
+                try:
+                    asyncio.run(_recover_dead_worker(_worker_id(worker_number)))
+                except Exception as exc:
+                    # Redis or Postgres is unreachable. Leave this slot empty
+                    # and try again on the next tick: a missing worker is
+                    # better than a job nobody will ever recover, and the
+                    # supervisor itself must not crash.
+                    log_event(
+                        "WORKER_RECOVERY_FAILED",
+                        "-",
+                        extra=f"name={process.name} error={exc!r} — will retry",
+                    )
+                    continue
                 processes[worker_number] = _spawn(worker_number)
         time.sleep(1)
 
     # Step 4: graceful shutdown. terminate() sends SIGTERM to each child;
     # join(timeout) waits for it to actually exit so we don't leave
     # zombies behind. Workers may die mid-job here — that's exactly the
-    # crash-recovery path: the job stays in jobs:processing and the next
-    # startup's recovery sweep requeues it. Nothing is lost.
+    # crash-recovery path: the job stays in that worker's processing list
+    # and the next startup's recovery requeues it. Nothing is lost.
     log_event("POOL_STOPPING", "-", extra="terminating workers")
     for process in processes.values():
         process.terminate()

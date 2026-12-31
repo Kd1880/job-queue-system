@@ -21,15 +21,46 @@ CONTENTS:
   JobDetailResponse  - GET /jobs/{id} response body
   JobListResponse    - GET /jobs response body (paginated)
   AdminStatsResponse - GET /admin/stats response body
-  ErrorResponse      - shape of every error response in the system
 """
 
 from datetime import datetime
 from enum import Enum
-from typing import Any, List, Optional, Tuple
+from pathlib import Path
+from typing import List, Optional, Tuple
 from uuid import UUID
 
 from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
+
+# The only directory a job may read its input file from. /app is the WORKDIR
+# of both Docker images.
+UPLOAD_ROOT = Path("/app/uploads").resolve()
+
+# File types each job may read. data_pipeline also takes JSON because its
+# handler can load both (_read_dataframe in worker/job_handlers/csv_handler.py).
+CSV_EXTENSIONS = (".csv",)
+DATA_EXTENSIONS = (".csv", ".json")
+IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff")
+
+
+def _validate_safe_path(v: str, allowed_extensions: Tuple[str, ...]) -> str:
+    """
+    Reject any input path that could make a worker read a file outside
+    uploads/, such as "/etc/passwd" or "uploads/../.env",
+    and any file type the job does not handle.
+
+    The worker opens the path relative to /app, so paths include the
+    "uploads/" prefix. The check must join from the same place
+    (UPLOAD_ROOT.parent). Joining from UPLOAD_ROOT would check a different
+    file from the one that gets opened, and "samples/x.csv" would pass.
+    """
+    if "\\" in v or v.startswith("/"):
+        raise ValueError("path must be a relative path inside uploads/")
+    candidate = (UPLOAD_ROOT.parent / v).resolve()
+    if not candidate.is_relative_to(UPLOAD_ROOT):
+        raise ValueError("path must stay inside uploads/")
+    if candidate.suffix.lower() not in allowed_extensions:
+        raise ValueError(f"only {', '.join(allowed_extensions)} files are allowed")
+    return v
 
 
 class JobType(str, Enum):
@@ -68,6 +99,11 @@ class CsvPayload(BaseModel):
 
     file_path: str = Field(..., min_length=1)
 
+    @field_validator("file_path")
+    @classmethod
+    def file_path_must_be_safe(cls, file_path: str) -> str:
+        return _validate_safe_path(file_path, CSV_EXTENSIONS)
+
 
 class ImagePayload(BaseModel):
     """Payload required for a resize_image job."""
@@ -77,6 +113,11 @@ class ImagePayload(BaseModel):
     # min_length=1 ensures the caller requested at least one output size —
     # an empty list would mean "do nothing", which is a caller error.
     sizes: List[Tuple[int, int]] = Field(..., min_length=1)
+
+    @field_validator("image_path")
+    @classmethod
+    def image_path_must_be_safe(cls, image_path: str) -> str:
+        return _validate_safe_path(image_path, IMAGE_EXTENSIONS)
 
     @field_validator("sizes")
     @classmethod
@@ -112,6 +153,11 @@ class ImageProcessorPayload(BaseModel):
 
     generate_thumbnail: bool = False
     thumbnail_size: Tuple[int, int] = (150, 150)
+
+    @field_validator("image_path")
+    @classmethod
+    def image_path_must_be_safe(cls, image_path: str) -> str:
+        return _validate_safe_path(image_path, IMAGE_EXTENSIONS)
 
     @field_validator("operations")
     @classmethod
@@ -157,6 +203,11 @@ class DataPipelinePayload(BaseModel):
     handle_nulls: str = Field("drop", pattern="^(drop|fill)$")
 
     output_format: str = Field("csv", pattern="^(csv|json)$")
+
+    @field_validator("file_path")
+    @classmethod
+    def file_path_must_be_safe(cls, file_path: str) -> str:
+        return _validate_safe_path(file_path, DATA_EXTENSIONS)
 
     @field_validator("operations")
     @classmethod
@@ -281,19 +332,7 @@ class AdminStatsResponse(BaseModel):
     # Count of jobs created within the last 60 minutes — a rough
     # throughput/activity indicator.
     jobs_last_hour: int
-    # Number of jobs being executed by workers RIGHT NOW — the live size
-    # of the Redis "jobs:processing" set (Phase 2's crash-recovery ledger,
-    # reused here as a busy-ness signal). 0 = all workers idle.
+    # Number of jobs being executed by workers RIGHT NOW — the total
+    # length of the per-worker "jobs:processing:<WORKER_ID>" lists (kept for
+    # crash recovery, reused here as a busy-ness signal). 0 = all workers idle.
     active_jobs: int
-
-
-
-class ErrorResponse(BaseModel):
-    """
-    Consistent error shape returned by every endpoint in the system,
-    regardless of failure type (validation, not-found, server error).
-    A frontend only ever needs to handle ONE error shape, not a different
-    one per endpoint.
-    """
-    error: str
-    detail: Optional[str] = None

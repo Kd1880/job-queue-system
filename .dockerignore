@@ -1,0 +1,15 @@
+# .dockerignore
+# ------------------
+# Keeps secrets, git history and local files out of the Docker build context.
+
+.git
+.env
+.env.*
+!.env.example
+.venv
+venv
+**/__pycache__
+.pytest_cache
+uploads
+processed
+resized

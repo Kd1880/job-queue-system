@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, Request,HTTPException
 
 from api.database import get_dlq_count, get_jobs_by_status, get_jobs_last_hour
 from api.models import AdminStatsResponse
-from api.redis_client import get_queue_depth,push_job 
+from api.redis_client import get_active_job_count, get_queue_depth, push_job
 
 router = APIRouter(tags=["admin"])
 
@@ -28,7 +28,7 @@ async def get_stats(
     jobs_by_status = await get_jobs_by_status(pool)
     dlq_count = await get_dlq_count(pool)
     jobs_last_hour = await get_jobs_last_hour(pool)
-    active_jobs = await redis_client.scard("jobs:processing")
+    active_jobs = await get_active_job_count(redis_client)
     return AdminStatsResponse(
         queue_depth=queue_depth,
         jobs_by_status=jobs_by_status,

@@ -1,27 +1,21 @@
 """
 api/redis_client.py
 ------------------
-PURPOSE: Owns every direct interaction between the FastAPI app and Redis.
-         In Phase 1, Redis has exactly one job: act as the handoff queue
-         between "a job was submitted" (api) and "a worker should execute
-         it" (worker), via a single Redis LIST named "jobs:queue".
+PURPOSE: Owns the API's queue operations in Redis: pushing new jobs onto
+         "jobs:queue" and reporting queue depth and active jobs.
 
 HOW IT FITS IN THE SYSTEM:
-  Postgres (api/database.py) is permanent storage — every job's full
-  history lives there forever. Redis is deliberately NOT permanent storage:
-  it's an in-memory, microsecond-latency inbox. A job sits in the Redis
-  list only from the moment it's submitted until a worker's BRPOP picks it
-  up — usually milliseconds to seconds. If Redis restarted and lost the
-  list entirely, the jobs table in Postgres would still show those jobs as
-  'pending' forever (a known Phase 1 limitation — a reconciliation sweep
-  that re-enqueues stale 'pending' rows is a natural Phase 2 addition).
+  Postgres (api/database.py) is the source of truth for every job. Redis is
+  the hand-off: a job waits in "jobs:queue" until a worker's BLMOVE moves it
+  into that worker's own processing list (see worker/utils.py::take_job).
+  If Redis loses the list, the rows stay 'pending' in Postgres with nothing
+  to run them. There is no sweep for that yet (see the README's limits).
 
 WHY A REDIS LIST (not a Redis Stream or Pub/Sub):
-  A plain LIST + LPUSH/BRPOP gives us exactly the FIFO queue semantics we
-  need with the simplest possible data structure: one queue, one consumer
-  (for now), no consumer groups or acknowledgement complexity. Streams
-  would be the right choice once Phase 2 introduces multiple competing
-  workers that need at-least-once delivery guarantees with explicit ACKs.
+  A LIST with LPUSH/BLMOVE gives first-in, first-out order plus a record of
+  who holds each job, which is all one worker pool needs. Streams (consumer
+  groups, explicit ACKs) would be the next step for several worker hosts.
+  Pub/Sub alone would drop any job sent while no worker is listening.
 """
 
 import os
@@ -66,10 +60,10 @@ async def push_job(client: redis.Redis, job_json: str) -> None:
     Push a newly submitted job onto the queue.
 
     LPUSH = Left Push -> adds `job_json` to the LEFT end of the Redis list.
-    The worker consumes with BRPOP (Right Pop, see worker/utils.py), which
-    reads from the RIGHT end. Pairing LPUSH (producer) with RPOP (consumer)
+    The worker consumes with BLMOVE (see worker/utils.py::take_job), which
+    takes from the RIGHT end. Pairing LPUSH (producer) with a right-end pop
     on the same list gives strict FIFO order: the first job LPUSHed is the
-    first job BRPOPed, i.e. "first submitted, first processed".
+    first job taken, i.e. "first submitted, first processed".
 
     WHAT IF THIS FAILS: the caller (api/routes/jobs.py) has already
     committed the Postgres row with status='pending' before calling this.
@@ -91,3 +85,17 @@ async def get_queue_depth(client: redis.Redis) -> int:
     is cheap even as the queue grows.
     """
     return await client.llen(QUEUE_KEY)
+
+
+async def get_active_job_count(client: redis.Redis) -> int:
+    """
+    Count the jobs workers are holding right now. Used by GET /admin/stats.
+
+    Each worker has its own list (jobs:processing:<WORKER_ID>), so this adds
+    up their lengths. SCAN rather than KEYS because KEYS blocks Redis, and
+    therefore every worker, while it walks the whole keyspace.
+    """
+    total = 0
+    async for key in client.scan_iter(match="jobs:processing:*"):
+        total += await client.llen(key)
+    return total

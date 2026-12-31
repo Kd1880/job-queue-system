@@ -41,6 +41,8 @@ from datetime import datetime
 from PIL import Image, UnidentifiedImageError
 from PIL.ExifTags import Base as ExifBase
 
+from worker.job_handlers.path_safety import ensure_inside_uploads
+
 # Bundled demo data (samples/sample.png at the repo root, copied into both
 # Docker images at /app/samples — see api/Dockerfile and worker/Dockerfile).
 # Relative, not "/app/samples/...", so this also resolves correctly when
@@ -57,7 +59,7 @@ def _looks_like_recoverable_path(path: str, sample_basename: str) -> bool:
 
     Same rationale as worker/job_handlers/csv_handler.py's copy of this
     function: recovering from literally ANY missing path would also
-    swallow a deliberately bad path (e.g. "missing.png") used to demo the
+    swallow a deliberately bad path (e.g. "uploads/missing.png") used to demo the
     retry -> DLQ flow. Only recognizable "our sample, wrong location"
     paths recover; an arbitrary bad path keeps failing normally.
     """
@@ -82,6 +84,7 @@ def handle_resize_image(payload: dict) -> dict:
                execution time.
 
     FLOW:
+      0. Reject any path outside uploads/ (see path_safety.py).
       1. If the source image doesn't exist, either recover via the bundled
          sample (see _looks_like_recoverable_path) or raise a clear error.
       2. Open it with Pillow and record its original dimensions.
@@ -109,9 +112,14 @@ def handle_resize_image(payload: dict) -> dict:
     sizes = payload["sizes"]
     used_sample_fallback = False
 
+    # Step 0: must come before anything touches the file. The fallback below
+    # may still switch to SAMPLE_IMAGE_PATH, which is outside uploads/ but is
+    # our own constant, never user input.
+    ensure_inside_uploads(image_path)
+
     # Step 1: missing file — either recover via the bundled sample or fail
     # with a clear message. See _looks_like_recoverable_path's docstring
-    # for why an arbitrary bad path (e.g. "missing.png") must NOT recover.
+    # for why an arbitrary bad path (e.g. "uploads/missing.png") must NOT recover.
     if not os.path.exists(image_path):
         recoverable = _looks_like_recoverable_path(image_path, os.path.basename(SAMPLE_IMAGE_PATH))
         if recoverable and os.path.exists(SAMPLE_IMAGE_PATH):
@@ -279,6 +287,9 @@ def handle_image_processor(payload: dict) -> dict:
     operations = payload["operations"]
     quality = payload.get("quality", 85)
     convert_to = payload.get("convert_to", "webp").lower()
+
+    # Same check as handle_resize_image: never open a path outside uploads/.
+    ensure_inside_uploads(image_path)
 
     # Fail fast with a clear message for the retry/DLQ error history.
     if not os.path.exists(image_path):

@@ -1088,7 +1088,14 @@
   // the greeting/avatar in the markup above.
   var USER_ID = "Kriti";
 
+  // Live updates arrive over the WebSocket. REST polling is the fallback:
+  // every POLL_MS while the socket is down, and only every SAFETY_POLL_MS
+  // while it is up. The slow poll is still needed because the socket only
+  // reports THIS user's jobs, while the stats, chart and DLQ cover everyone.
   var POLL_MS = 3000;
+  var SAFETY_POLL_MS = 15000;
+  var LIVE_REFRESH_MS = 500;
+  var MAX_RECONNECT_MS = 30000;
 
   var reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -1905,13 +1912,14 @@
   });
 
   /* -----------------------------------------------------------
-     FETCH + POLL — page load, then every ~3s. Every fetch is wrapped so
+     FETCH — on page load, on each live update, and on the fallback poll
+     (see LIVE UPDATES below). Every fetch is wrapped so
      a failure shows a small inline message instead of throwing (the
      Recent Jobs panel is the most visible place to surface it; other
      panels just keep showing their last-known-good values). The Jobs
      tab and DLQ tab only fetch while they're the active route — no point
-     polling a hidden view — but the interval itself never stops, so
-     switching back always shows fresh data immediately.
+     refreshing a hidden view — and renderRoute() fetches again on
+     switching back, so it always shows fresh data immediately.
      ----------------------------------------------------------- */
   function fetchRecentAll(){
     return apiGetJobs({ limit: 15 }).then(function(data){
@@ -1921,8 +1929,10 @@
   }
 
   var lastRecentJobs = [];
+  var lastRefreshAt = 0;
 
   function refreshAll(){
+    lastRefreshAt = Date.now();
     dashboardJobsView.fetch().catch(function(err){
       console.error("[relay] jobs fetch failed", err);
       dashboardJobsView.showError(err.message);
@@ -1967,10 +1977,10 @@
       { key:"body", label:"Body", type:"textarea", placeholder:"Plain-text message body" }
     ],
     process_csv: [
-      { key:"file_path", label:"File path", type:"text", placeholder:"uploads/data.csv", default:"samples/sample.csv" }
+      { key:"file_path", label:"File path", type:"text", placeholder:"uploads/data.csv", default:"uploads/sample.csv" }
     ],
     resize_image: [
-      { key:"image_path", label:"Image path", type:"text", placeholder:"uploads/photo.jpg", default:"samples/sample.png" },
+      { key:"image_path", label:"Image path", type:"text", placeholder:"uploads/photo.jpg", default:"uploads/sample.png" },
       { key:"width", label:"Width", type:"number", placeholder:"800" },
       { key:"height", label:"Height", type:"number", placeholder:"600" }
     ],
@@ -2018,7 +2028,8 @@
       opts.fieldsEl.innerHTML = SUBMIT_FIELDS[type].map(function(f){
         // `default` (unlike `placeholder`) is a real pre-filled value, not
         // ghost text — lets a job type with a known-good demo input (e.g.
-        // process_csv -> samples/sample.csv, bundled into every deploy —
+        // process_csv -> uploads/sample.csv; if a deploy lacks that file, the
+        // worker falls back to the bundled samples/sample.csv —
         // see worker/job_handlers/csv_handler.py) submit successfully with
         // zero typing, while fields with no sensible default (email
         // recipient, subject) stay empty and required as before.
@@ -2176,7 +2187,7 @@
     }
 
     // Lazy-load whatever the newly active tab needs — the Dashboard's own
-    // data is already kept fresh by the always-running poll below.
+    // data is already kept fresh by the live updates below.
     if (route === "jobs"){
       jobsTabView.fetch().catch(function(err){
         console.error("[relay] jobs tab fetch failed", err);
@@ -2198,13 +2209,66 @@
   window.addEventListener("hashchange", renderRoute);
 
   /* -----------------------------------------------------------
+     LIVE UPDATES — /ws/{user_id} pushes a message on every status change.
+     A message is used as a signal to refetch, not as data: it has no
+     timestamps or payload, and Pub/Sub has no replay, so REST stays the
+     single source of what is shown and a missed message can't leave the
+     page wrong for long.
+     ----------------------------------------------------------- */
+  var socketOpen = false;
+  var reconnectAttempts = 0;
+  var liveRefreshTimer = null;
+
+  // At most one refresh per LIVE_REFRESH_MS, however many messages arrive:
+  // a burst of 500 jobs must not become 500 rounds of REST calls.
+  function scheduleLiveRefresh(){
+    if (liveRefreshTimer !== null) return;
+    liveRefreshTimer = setTimeout(function(){
+      liveRefreshTimer = null;
+      refreshAll();
+    }, LIVE_REFRESH_MS);
+  }
+
+  function connectLiveUpdates(){
+    // http -> ws and https -> wss, on the same host as the REST calls.
+    var base = (API_BASE || window.location.origin).replace(/^http/, "ws");
+    var socket;
+    try {
+      socket = new WebSocket(base + "/ws/" + encodeURIComponent(USER_ID));
+    } catch (err){
+      console.error("[relay] WebSocket unavailable, using REST polling", err);
+      return;
+    }
+    socket.onopen = function(){
+      socketOpen = true;
+      reconnectAttempts = 0;
+      refreshAll(); // catch up on anything missed while disconnected
+    };
+    socket.onmessage = scheduleLiveRefresh;
+    // Also fires when a connection attempt fails, so this covers both.
+    socket.onclose = function(){
+      socketOpen = false;
+      // Backoff with jitter, so an API restart isn't met by every open
+      // dashboard reconnecting at the same instant.
+      var delay = Math.min(MAX_RECONNECT_MS, 1000 * Math.pow(2, reconnectAttempts)) + Math.random() * 1000;
+      reconnectAttempts++;
+      setTimeout(connectLiveUpdates, delay);
+    };
+  }
+
+  function pollTick(){
+    if (!socketOpen || Date.now() - lastRefreshAt >= SAFETY_POLL_MS) refreshAll();
+  }
+
+  /* -----------------------------------------------------------
      INIT
      ----------------------------------------------------------- */
   document.getElementById("refreshBtn").addEventListener("click", refreshAll);
 
   renderRoute(); // also runs initChart() when the initial route is "dashboard"
   refreshAll();
-  setInterval(refreshAll, POLL_MS);
+  connectLiveUpdates();
+  setInterval(pollTick, POLL_MS);
 
 })();
 </script>

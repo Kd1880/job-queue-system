@@ -1,9 +1,10 @@
 
 import json
 import os
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 import asyncpg
 import redis.asyncio as redis
@@ -27,12 +28,22 @@ REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379")
 
 QUEUE_KEY = "jobs:queue"
 
-PROCESSING_SET_KEY = "jobs:processing"
+# Each worker owns one in-flight list: jobs:processing:<WORKER_ID>.
+# WHY one list PER WORKER instead of one shared key: when a worker dies, we
+# must requeue exactly the jobs IT was holding. A shared key can't tell the
+# dead worker's jobs apart from the ones its live siblings are running.
+PROCESSING_KEY_PREFIX = "jobs:processing:"
 
 # Read from the environment so `docker-compose.yml`'s .env is the single
 # place retry behavior is tuned, without editing code.
 MAX_RETRIES = int(os.environ.get("MAX_RETRIES", "3"))
 WORKER_TIMEOUT = int(os.environ.get("WORKER_TIMEOUT", "5"))
+
+# Redis HASH {job_id: how many workers died while holding this job}.
+CRASH_COUNT_KEY = "jobs:crash_count"
+
+# A job whose worker has died this many times goes to the DLQ.
+MAX_CRASHES = int(os.environ.get("MAX_CRASHES", "3"))
 
 
 async def create_db_pool() -> asyncpg.Pool:
@@ -52,7 +63,7 @@ async def run_migrations(pool: asyncpg.Pool) -> None:
     runs docker-compose's init-script bind mount, so nothing else creates
     the tables. Run here too because the worker service can start before
     or after the web service on Railway, and the worker touches the
-    `jobs` table immediately (recover_stuck_jobs, below) on its own boot.
+    `jobs` table immediately (recover_worker, below) on its own boot.
 
     The migration's CREATE TABLE/INDEX IF NOT EXISTS makes this idempotent
     in the normal case; DuplicateTableError/DuplicateObjectError is only
@@ -67,42 +78,30 @@ async def run_migrations(pool: asyncpg.Pool) -> None:
         pass
 
 
+def get_worker_id() -> str:
+    """
+    This process's worker identity. "worker-solo" when WORKER_ID is not set
+    (a single worker started by hand with `python -m worker.worker`).
+
+    WHY A FUNCTION, NOT A MODULE CONSTANT: under Linux's 'fork' start method
+    the supervisor has already imported this module before each child sets
+    its own WORKER_ID, so a constant would freeze the supervisor's value and
+    every worker would share one processing list.
+    """
+    return os.environ.get("WORKER_ID", "worker-solo")
+
+
+def processing_key(worker_id: str) -> str:
+    """Redis key of the list holding the jobs `worker_id` has in flight."""
+    return f"{PROCESSING_KEY_PREFIX}{worker_id}"
+
+
 def log_event(event: str, job_id: str, extra: str = "") -> None:
 
-    worker_id = os.environ.get("WORKER_ID", "worker-main")
+    worker_id = get_worker_id()
     timestamp = datetime.now(timezone.utc).isoformat()
     suffix = f" {extra}" if extra else ""
     print(f"[{timestamp}] [{worker_id}] {event} job_id={job_id}{suffix}", flush=True)
-
-
-async def get_job(pool: asyncpg.Pool, job_id: str) -> Optional[asyncpg.Record]:
-    """
-    Fetch a job's current status by primary key.
-
-    WHY THE WORKER NEEDS THIS (IDEMPOTENCY): between a job being LPUSHed
-    and BRPOPed, it's possible (in Phase 2, with multiple workers; even in
-    Phase 1, if a job was manually re-pushed) for the SAME job_id to be
-    read from the queue more than once. Before doing any work, the worker
-    checks: has this job already been completed, or is it already running
-    (picked up by a concurrent worker)? If so, skip it — this makes job
-    execution idempotent instead of risking double-sending an email or
-    double-processing a CSV.
-
-    Primary-key lookup — O(1) via Postgres's automatic PK index.
-    """
-    return await pool.fetchrow(
-        "SELECT id, status, retry_count FROM jobs WHERE id = $1",
-        job_id,
-    )
-
-
-async def update_job_running(pool: asyncpg.Pool, job_id: str) -> None:
-
-    await pool.execute(
-        "UPDATE jobs SET status = 'running', started_at = $2 WHERE id = $1",
-        job_id,
-        datetime.now(timezone.utc).replace(tzinfo=None),
-    )
 
 
 async def update_job_completed(pool: asyncpg.Pool, job_id: str, result: dict) -> None:
@@ -212,19 +211,47 @@ async def move_to_dlq(
     )
 
 
-async def requeue_job(redis_client: redis.Redis, job_data: dict) -> None:
+async def dead_letter_job(
+    pool: asyncpg.Pool,
+    job_id: str,
+    job_type: str,
+    payload: dict,
+    error_log: list[str],
+) -> None:
+    """
+    Give up on a job: add the DLQ record and mark it 'failed', atomically.
+
+    WHY ONE TRANSACTION: if we died between the two writes, the job would be
+    in the DLQ while its row still said 'running'. Recovery would run it
+    again, and it would end up in the DLQ twice.
+    """
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await move_to_dlq(conn, job_id, job_type, payload, error_log)
+            await update_job_failed(conn, job_id, error_log[-1])
+
+
+async def requeue_job(redis_client: redis.Redis, job_data: dict, job_json: str) -> None:
     """
     Push a job that failed (but has retries remaining) back onto the
     queue for another attempt.
 
     LPUSH = Left Push, same operation the API uses for brand-new job
     submissions (see api/redis_client.py::push_job). Using the same
-    LPUSH/BRPOP pair means retried jobs re-enter the exact same FIFO queue
-    as new jobs — they don't jump ahead of jobs submitted before them,
-    keeping worker behavior simple and predictable (no separate
-    "priority" or "retry" queue to reason about in Phase 1).
+    LPUSH/BLMOVE pair means retried jobs re-enter the exact same FIFO queue
+    as new jobs — they don't jump ahead of jobs submitted before them.
+
+    WHY LPUSH AND LREM IN ONE MULTI/EXEC: `job_json` is this job's entry in
+    our processing list. As two separate steps, dying in between would leave
+    both the retry on the queue and the original in our list. Another worker
+    could already be running the retry when recover_worker() resets the row
+    to 'pending' and requeues the original: the same job running twice at
+    the same time. Done atomically, exactly one copy exists at any moment.
     """
-    await redis_client.lpush(QUEUE_KEY, json.dumps(job_data))
+    async with redis_client.pipeline(transaction=True) as pipe:
+        pipe.lpush(QUEUE_KEY, json.dumps(job_data))
+        pipe.lrem(processing_key(get_worker_id()), 1, job_json)
+        await pipe.execute()
 
 
 # ============================================================================
@@ -255,8 +282,7 @@ async def claim_job(pool: asyncpg.Pool, job_id: str) -> bool:
 
             # We hold the row lock — nobody else can claim between the
             # SELECT above and this UPDATE. Flip to 'running' and stamp
-            # started_at (same write Phase 1's update_job_running did,
-            # now protected by the lock).
+            # started_at while still protected by the lock.
             await conn.execute(
                 "UPDATE jobs SET status = 'running', started_at = $2 WHERE id = $1",
                 job_id,
@@ -267,117 +293,180 @@ async def claim_job(pool: asyncpg.Pool, job_id: str) -> bool:
         # the instant the row lock releases and other workers see 'running'.
 
 
-async def mark_processing(redis_client: redis.Redis, job_id: str) -> None:
+async def take_job(
+    redis_client: redis.Redis, worker_id: str, timeout: int = WORKER_TIMEOUT
+) -> Optional[str]:
     """
-    Record that a worker is ACTIVELY executing this job right now.
+    Wait for the next job and move it into this worker's processing list.
+    Returns the raw job JSON, or None if nothing arrived within `timeout`.
 
-    SADD = Set Add: O(1), idempotent (adding an existing member is a
-    no-op — safe even if a retry re-adds the same id). Called immediately
-    after a successful claim_job(), BEFORE execution starts.
+    WHY BLMOVE AND NOT BRPOP: BRPOP deletes the job from the queue and hands
+    it to us over the network. If we die before recording it somewhere else,
+    Redis no longer has it and the job is lost. BLMOVE does the pop and the
+    push as ONE atomic step inside Redis, so at every instant the job is in
+    exactly one list: jobs:queue or our processing list. There is no gap to
+    crash in.
 
-    WHY THIS EXISTS (crash recovery): BRPOP is destructive — the moment a
-    worker pops a job, it's GONE from the queue. If that worker then dies
-    (OOM-kill, docker restart, kernel panic) mid-execution, no other
-    worker will ever see the job again: it would sit in Postgres as
-    'running' forever while nothing actually runs it. This Set is the
-    worker's "I'm holding these" ledger — recover_stuck_jobs() reads it
-    on startup to find and requeue exactly those orphans.
+    RIGHT -> LEFT: producers LPUSH, so the oldest job is on the RIGHT.
+    Taking from the RIGHT keeps the queue first-in, first-out.
     """
-    await redis_client.sadd(PROCESSING_SET_KEY, job_id)
+    return await redis_client.blmove(
+        QUEUE_KEY, processing_key(worker_id), timeout, src="RIGHT", dest="LEFT"
+    )
 
 
-async def unmark_processing(redis_client: redis.Redis, job_id: str) -> None:
+def parse_job(job_json: str) -> dict:
     """
-    Remove a job from the in-flight ledger — called on EVERY exit path
-    from execution: success, retry-requeued (it's back on the queue, no
-    longer in-flight), or moved to DLQ (permanently done). SREM = Set
-    Remove: O(1), no-op if the member is already gone.
-
-    A job_id should only ever remain in this Set if a worker died between
-    mark and unmark — which is precisely the signal recovery looks for.
+    Decode a queue entry. Raises ValueError if it can never be processed:
+    not JSON, not an object, or without a valid UUID in "id" (Postgres would
+    reject the id, and no row could match it).
     """
-    await redis_client.srem(PROCESSING_SET_KEY, job_id)
+    job_data = json.loads(job_json)  # JSONDecodeError is a ValueError
+    if not isinstance(job_data, dict):
+        raise ValueError("job is not a JSON object")
+    uuid.UUID(str(job_data.get("id")))
+    return job_data
 
 
-async def recover_stuck_jobs(pool: asyncpg.Pool, redis_client: redis.Redis) -> int:
+async def clear_crash_count(redis_client: redis.Redis, job_id: str) -> None:
     """
-    Startup crash-recovery sweep: requeue jobs a dead worker left behind.
-    Returns the number of jobs recovered.
-
-    These are jobs that were being processed when a worker crashed — the
-    worker SADDed them to jobs:processing, then died before SREMing. We
-    requeue them automatically so no job is ever silently lost.
-
-    Runs ONCE, from worker_pool.py, BEFORE any workers start — running it
-    per-worker would race (3 workers requeueing the same orphan 3 times).
-
-    HOW EACH ORPHAN IS HANDLED — Postgres is the source of truth, the
-    Redis Set is only a hint, so we check the job's REAL status first:
-      'running' / 'pending'  -> genuinely orphaned. Rebuild the job dict
-          from the Postgres row (id, type, payload, retry_count — the
-          same shape the API originally pushed), reset status to
-          'pending', LPUSH it back onto the queue, SREM the ledger entry.
-      'completed' / 'failed' -> the worker crashed in the narrow window
-          AFTER finishing the job but BEFORE SREM. The work is done —
-          requeueing would redo a completed side effect (double email!).
-          Just SREM the stale entry.
-      not in Postgres at all -> Redis has an id Postgres never saw
-          (shouldn't happen; defensive). Just SREM.
-
-    AT-LEAST-ONCE, NOT EXACTLY-ONCE: if the worker died between the SMTP
-    send and update_job_completed(), the job's status is still 'running',
-    so we WILL requeue it and the email WILL go out twice. That's the
-    at-least-once delivery guarantee every real queue (SQS, RabbitMQ)
-    makes — exactly-once requires idempotent handlers, which is why
-    email_handler stamps a message_id (duplicates are detectable).
+    Forget a job's crashes once it is completed or in the DLQ. Keeps the hash
+    from growing forever, and gives a manual DLQ retry a fresh start.
     """
-    # SMEMBERS returns every member of the Set. Fine at this scale (the
-    # set only ever holds ~as many entries as there are workers); a system
-    # with thousands of in-flight jobs would SSCAN in batches instead.
-    stuck_ids = await redis_client.smembers(PROCESSING_SET_KEY)
-    if not stuck_ids:
-        return 0
+    await redis_client.hdel(CRASH_COUNT_KEY, job_id)
 
+
+async def release_job(redis_client: redis.Redis, worker_id: str, job_json: str) -> None:
+    """
+    Remove a job from this worker's processing list once we're done with it.
+
+    LREM matches by VALUE, so `job_json` must be the exact string BLMOVE
+    returned. Re-serializing the job dict would not match after a failed
+    attempt, because the retry path changes retry_count and error_history.
+    """
+    await redis_client.lrem(processing_key(worker_id), 1, job_json)
+
+
+async def recover_worker(pool: asyncpg.Pool, redis_client: redis.Redis, worker_id: str) -> int:
+    """
+    Put a DEAD worker's in-flight jobs back on the queue. Returns how many
+    were requeued (not counting those sent to the DLQ).
+
+    Only call this while `worker_id` is not running: at pool startup, or
+    after the supervisor has seen the process die and before it respawns it.
+    That is also why peeking at the list and then moving the entry is safe
+    without a lock: the only process that writes to this list is gone.
+
+    HOW EACH ENTRY IS HANDLED (Postgres is the source of truth):
+      'running'  -> died mid-job. Reset to 'pending', then requeue.
+      'pending'  -> died after BLMOVE but before claim_job(). Just requeue.
+      'completed' / 'failed' -> died after finishing but before LREM. The
+          work is done; requeueing would repeat its side effects. Drop it.
+      no such row / malformed JSON -> nothing can run it. Log and drop.
+
+    POISON JOBS: a job that kills its worker (segfault, out of memory) never
+    reaches the retry path, so MAX_RETRIES can't stop it. Requeueing it
+    without a limit would crash one worker after another forever. We count
+    the crashes per job and move it to the DLQ at MAX_CRASHES.
+    This counter is essential because worker.main() exits on ANY bookkeeping
+    error: a deterministic one (say, a result Postgres always rejects) would
+    otherwise be an endless crash -> recover -> crash loop.
+    The count includes innocent interruptions such as a restart mid-job. We
+    accept that: we can't tell them apart, completing the job resets the
+    count, and a job in the DLQ can still be retried by hand.
+
+    AT-LEAST-ONCE, NOT EXACTLY-ONCE: if the worker died between sending an
+    email and update_job_completed(), the row still says 'running', so the
+    job runs again and the email goes out twice. Handlers should therefore
+    be idempotent. SQS standard queues make the same trade-off.
+    """
+    key = processing_key(worker_id)
     recovered = 0
-    for job_id in stuck_ids:
+
+    # Oldest entry first (RIGHT end). Every pass removes one entry, so the
+    # loop ends. If this function itself crashes halfway, the entries not
+    # yet handled are still in the list for the next attempt.
+    while (job_json := await redis_client.lindex(key, -1)) is not None:
+        try:
+            job_data = parse_job(job_json)
+        except ValueError as exc:
+            log_event(
+                "MALFORMED_JOB_DROPPED", "-",
+                extra=f"owner={worker_id} error={exc!r} raw={job_json!r}",
+            )
+            await redis_client.lrem(key, -1, job_json)
+            continue
+
+        job_id = job_data["id"]
         row = await pool.fetchrow(
-            "SELECT id, user_id, type, payload, retry_count, status FROM jobs WHERE id = $1",
+            "SELECT status, user_id, type, payload FROM jobs WHERE id = $1", job_id
+        )
+        status = row["status"] if row else None
+
+        if status not in ("running", "pending"):
+            log_event(
+                "STALE_PROCESSING_ENTRY", job_id,
+                extra=f"owner={worker_id} status={status}, dropped",
+            )
+            await clear_crash_count(redis_client, job_id)
+            await redis_client.lrem(key, -1, job_json)
+            continue
+
+        # Read the count now but store it only together with the list change
+        # below. If Postgres fails in between, the supervisor calls us again,
+        # and the same crash must not be counted twice.
+        crashes = int(await redis_client.hget(CRASH_COUNT_KEY, job_id) or 0) + 1
+
+        if crashes >= MAX_CRASHES:
+            error = f"worker died {crashes} times while holding this job (MAX_CRASHES={MAX_CRASHES})"
+            await dead_letter_job(
+                pool, job_id, row["type"], json.loads(row["payload"]),
+                job_data.get("error_history", []) + [error],
+            )
+            # Postgres first here too: if we die now, the next recovery sees
+            # 'failed' and just drops the entry.
+            await clear_crash_count(redis_client, job_id)
+            await redis_client.lrem(key, -1, job_json)
+            log_event("POISON_JOB_TO_DLQ", job_id, extra=f"owner={worker_id} crashes={crashes}")
+            await publish_status(
+                redis_client,
+                job_id=job_id,
+                user_id=row["user_id"],
+                status="dead",
+                job_type=row["type"],
+                error=error,
+            )
+            continue
+
+        # ORDER MATTERS: Postgres FIRST, then Redis.
+        # If we requeued first, a live worker could take the job while the
+        # row still says 'running'. Its claim_job() would refuse it and it
+        # would drop the entry; then our UPDATE would land, leaving a
+        # 'pending' row with nothing in Redis to run it: a lost job.
+        # This way round, a crash between the two steps leaves the job in
+        # the processing list as 'pending', and the next recovery moves it.
+        await pool.execute(
+            "UPDATE jobs SET status = 'pending' WHERE id = $1 AND status = 'running'",
             job_id,
         )
 
-        if row is not None:
-            status = row["status"]
-            if status in ("running", "pending"):
-                # Genuine orphan: put it back in line. Reset to 'pending'
-                # FIRST (Postgres before Redis, same write-order rule the
-                # API follows) so claim_job()'s WHERE status='pending'
-                # will accept it when a worker picks it up.
-                await pool.execute(
-                    "UPDATE jobs SET status = 'pending' WHERE id = $1", job_id
-                )
-                await redis_client.lpush(
-                    QUEUE_KEY,
-                    json.dumps({
-                        "id": str(row["id"]),
-                        "user_id": row["user_id"],
-                        "type": row["type"],
-                        # payload comes back from asyncpg as a JSON string
-                        # (no jsonb codec registered — see api/routes/jobs.py
-                        # for the same tradeoff) — decode before re-nesting,
-                        # or the worker would receive a string, not a dict.
-                        "payload": json.loads(row["payload"]),
-                        "retry_count": row["retry_count"] or 0,
-                    }),
-                )
-                log_event("RECOVERED_STUCK_JOB", job_id, extra=f"was={status}, requeued")
-                recovered += 1
-            else:
-                log_event("STALE_PROCESSING_ENTRY", job_id, extra=f"status={status}, dropped")
-
-        # In every branch the ledger entry itself is now handled.
-        await redis_client.srem(PROCESSING_SET_KEY, job_id)
+        # LMOVE is atomic for the same reason as BLMOVE in take_job(), and
+        # MULTI/EXEC makes the count and the move happen together or not at all.
+        # It goes to the LEFT (back of the line) so that a job which kills
+        # its worker every time can't jump ahead of all the healthy ones.
+        async with redis_client.pipeline(transaction=True) as pipe:
+            pipe.hset(CRASH_COUNT_KEY, job_id, crashes)
+            pipe.lmove(key, QUEUE_KEY, src="RIGHT", dest="LEFT")
+            await pipe.execute()
+        log_event(
+            "RECOVERED_JOB", job_id,
+            extra=f"owner={worker_id} was={status} crashes={crashes}/{MAX_CRASHES}, requeued",
+        )
+        recovered += 1
 
     return recovered
+
+
 # ============================================================================
 # PHASE 3: REAL-TIME STATUS BROADCASTING
 # ============================================================================
